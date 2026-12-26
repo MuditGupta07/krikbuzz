@@ -6,6 +6,7 @@
 - [x] Slice 1: Auth, Ball APIs, WebSocket Replay & Early Live Deploy (Singapore)
 - [x] Slice 2: Predictions (`nextOver`), Leaderboard & Moderated Fan Chat
 - [x] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
+- [x] Slice 3.5: Stadium Afterdark Redesign, Quick Reactions & 60fps Perf Guardrails
 - [ ] Slice 4: Bonus (Voice Ask), Final Live Verification, Docs & Submit
 
 ---
@@ -19,6 +20,7 @@
 | 2026-12-26 | `simulator.py` / `ai_service.py` (`session_factory`) | Contract tests saw `0` balls after `/simulate` and `201` on locked prediction | Default param `session_factory=async_session_factory` bound at function definition time before test fixtures swapped `db.async_session_factory` | Changed defaults to `session_factory=None` and resolved `db_mod.async_session_factory` at call time; all REST/WS DB reads and writes share the active factory |
 | 2026-12-26 | `test_slice2_contract.py` (background demo loop) | `over=0` returned `409` on initial prediction and Ask test saw 5 balls instead of 4 | `run_demo_simulator` emits ball #1 immediately on lifespan startup before sleeping | Patched `main_mod.run_demo_simulator` inside `slice2_server` fixture to wait on `stop_event`; production startup stays immediately live |
 | 2026-12-26 | `routers/chat.py`, `routers/auth.py` | Starlette deprecation warning on `HTTP_422_UNPROCESSABLE_ENTITY` | Starlette 1.11+ deprecates the old constant name | Switched to `HTTP_422_UNPROCESSABLE_CONTENT`; zero warnings on `pytest` |
+| 2026-12-26 | `config.py`, `.env.example`, `AuthModal.tsx` | Demo login hint mismatch (`FanPass123!` / `AdminPass123!` vs `Fan@1234` / `Admin@1234`) | Initial Slice 1 defaults didn't match the updated demo credential convention | Aligned defaults and added quick-fill Fan & Admin buttons in `AuthModal.tsx` (note: delete stale local `krikbuzz.db` to re-seed updated hashes) |
 
 ---
 

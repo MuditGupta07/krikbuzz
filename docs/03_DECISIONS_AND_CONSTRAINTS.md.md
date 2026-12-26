@@ -27,6 +27,16 @@
 ### ADR-06: Prediction Window (`nextOver`) & Bonus Prioritization
 - **Decision:** Expose `nextOver` in match state, accept predictions only for that next unstarted over (~18s window), and display the countdown clearly in the UI. Ship **Voice "Ask the Match"** first to lock in the +30 bonus; add **Offline PWA** only after all 100 mandatory points and the 50-client live test pass.
 
+### ADR-07: "Stadium Afterdark" Design System & Frontend Rendering Performance Guardrails
+- **Decision:** Adopt the **Stadium Afterdark** palette (`#090D0B` / `#101713` / `#141D18` surfaces, `#26332B` 1px borders, `#B6FF5C` electric green primary accent, `#36D99A` secondary accent, `#FF5C68` danger/wicket) with **Space Grotesk** display headings/scores + **Inter** body (`tabular-nums`), and enforce strict 60fps rendering guardrails:
+  - Isolate panel re-renders with `React.memo`, `useCallback`, and `useMemo` (splitting `Leaderboard` from `PredictionsPanel`).
+  - Cap rendered DOM lists (`BallFeed`: latest 60 balls with "Show older" toggle; `ChatPanel`: latest 100 messages).
+  - Use stable entity keys only (`ball.seq`, `msg.id`).
+  - Animate only GPU-composited properties (`transform`, `opacity`, ≤600ms) and honor `prefers-reduced-motion`.
+  - Reserve min-heights on the scoreboard, over-timeline pill strip, and commentary slots to keep CLS = 0.
+  - Restrict `backdrop-blur` strictly to sticky overlays/modals (never stacked on scrolling cards).
+- **Why:** Prevents long-running live tabs and mobile GPUs from stalling under continuous 3-second ball streams, live commentary updates, and active fan chat.
+
 ---
 
 ## Non-Negotiable Engineering Invariants

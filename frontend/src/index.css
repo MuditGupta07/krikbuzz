@@ -1,1 +1,159 @@
 @import "tailwindcss";
+
+@theme {
+  --color-stadium-bg: #090d0b;
+  --color-stadium-bg-alt: #101713;
+  --color-stadium-card: #141d18;
+  --color-stadium-border: #26332b;
+  --color-stadium-accent: #b6ff5c;
+  --color-stadium-secondary: #36d99a;
+  --color-stadium-text: #f4f7f4;
+  --color-stadium-muted: #929f96;
+  --color-stadium-danger: #ff5c68;
+
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #090d0b;
+    color: #f4f7f4;
+    font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+    overflow-x: hidden;
+  }
+
+  body {
+    background-image:
+      radial-gradient(ellipse 80% 38% at 50% -10%, rgba(182, 255, 92, 0.12), rgba(54, 217, 154, 0.04) 42%, transparent 72%),
+      linear-gradient(180deg, #090d0b 0%, #101713 55%, #090d0b 100%);
+    background-attachment: fixed;
+    min-height: 100vh;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  }
+}
+
+/* Reusable Stadium Afterdark surface (no heavy shadows, no stacked blur) */
+.stadium-card {
+  background-color: #141d18;
+  border: 1px solid #26332b;
+  border-radius: 14px;
+}
+
+/* GPU-composited animations ONLY (transform + opacity, <= 600ms) */
+@keyframes kb-ball-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes kb-boundary-pop {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.84);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes kb-wicket-flash {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.86);
+  }
+  45% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes kb-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.anim-ball-in {
+  animation: kb-ball-in 300ms ease-out both;
+}
+
+.anim-boundary-pop {
+  animation: kb-boundary-pop 450ms ease-out both;
+}
+
+.anim-wicket-flash {
+  animation: kb-wicket-flash 500ms ease-out both;
+}
+
+.anim-live-pulse {
+  animation: kb-live-pulse 1.4s ease-in-out infinite;
+}
+
+/* Compact dark scrollbars */
+.stadium-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #26332b transparent;
+}
+.stadium-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.stadium-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.stadium-scroll::-webkit-scrollbar-thumb {
+  background-color: #26332b;
+  border-radius: 9999px;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Bottom safe-area padding for mobile nav */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

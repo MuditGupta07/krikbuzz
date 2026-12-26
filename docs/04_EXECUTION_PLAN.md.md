@@ -74,13 +74,20 @@ krikbuzz-live/
   - **Ask the Match** (Gemini, 8s timeout): Intent router → deterministic DB stats compute → numeric regex guardrail → refusal for unsupported questions.
   - **Ball Commentary** (Groq, 2s timeout, active-listener gated, deterministic fallback): async `"type": "commentary"`.
   - **G2 Innings Summary:** async 3-highlight summary on innings end.
-- [ ] Build complete mobile-first React + Tailwind UI:
+- [x] Build complete mobile-first React + Tailwind UI:
   - Live Scoreboard + Ball-by-Ball Feed + Commentary
   - Predictions Card (with `nextOver` ~18s countdown) + Live Leaderboard
   - Live Fan Chat (with rate-limit & `422` moderation feedback)
   - "Ask the Match" panel
   - Auth modal (Signup/Login) + Loading, Empty, Error states + ARIA/keyboard nav.
 - [ ] **Commit & deploy to Render.**
+
+### Slice 3.5 — "Stadium Afterdark" Redesign, Reactions & Perf Guardrails (Sat Dec 26, Night)
+- [x] Fix demo login credentials across `backend/app/config.py`, `.env.example`, and `AuthModal.tsx` (`fan@krikbuzz.live` / `Fan@1234`, `admin@krikbuzz.live` / `Admin@1234`).
+- [x] Apply **Stadium Afterdark** tokens, Space Grotesk + Inter (`display=swap`, `tabular-nums`), ambient radial glow, and `prefers-reduced-motion`.
+- [x] Enforce 60fps perf guardrails: `React.memo` isolation (split `Leaderboard`), `useCallback`/`useMemo`, 60-ball & 100-chat DOM caps, stable keys, GPU-only ≤600ms animations, zero stacked blur, reserved min-heights (CLS = 0).
+- [x] Upgrade layout: 3-column desktop match centre + mobile sticky scoreboard and 5-tab fixed bottom nav (`Match`, `Predict`, `Ranks`, `Chat`, `Ask AI`).
+- [x] Add Over Timeline pills, Top-3 Podium Leaderboard, and quick cricket-reaction chips in Fan Chat.
 
 ### Slice 4 — Bonus, Final Verification & Docs (Sun Dec 27, Afternoon–Evening: ~5 hrs)
 - [ ] Implement **B1: Voice "Ask the Match"** (Web Speech API mic button + live transcript).

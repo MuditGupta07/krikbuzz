@@ -21,9 +21,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
 
     ADMIN_EMAIL: str = "admin@krikbuzz.live"
-    ADMIN_PASSWORD: str = "AdminPass123!"
+    ADMIN_PASSWORD: str = "Admin@1234"
     FAN_EMAIL: str = "fan@krikbuzz.live"
-    FAN_PASSWORD: str = "FanPass123!"
+    FAN_PASSWORD: str = "Fan@1234"
 
     DEMO_BALL_INTERVAL_SECONDS: float = 3.0
 

@@ -9,7 +9,7 @@ import type {
   MatchSummary,
 } from "../types";
 
-const MAX_BALLS = 80;
+const MAX_BALLS = 120;
 const MAX_CHAT = 100;
 const MAX_BACKOFF_MS = 10_000;
 

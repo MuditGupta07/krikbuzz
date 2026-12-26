@@ -109,4 +109,4 @@ export interface AskResponse {
 
 export type ConnectionStatus = "connected" | "reconnecting" | "error";
 
-export type AppTab = "feed" | "predict" | "chat" | "ask";
+export type AppTab = "match" | "predict" | "ranks" | "chat" | "ask";

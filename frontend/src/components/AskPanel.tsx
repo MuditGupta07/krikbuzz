@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent } from "react";
+import { memo, useCallback, useState, type FormEvent } from "react";
 import { ApiError, askMatch } from "../api/client";
 import { useVoiceAsk } from "../hooks/useVoiceAsk";
 
@@ -18,7 +18,7 @@ const STARTER_CHIPS = [
   "Who has the most wickets?",
 ];
 
-export function AskPanel({ matchId }: AskPanelProps) {
+export const AskPanel = memo(function AskPanel({ matchId }: AskPanelProps) {
   const [question, setQuestion] = useState("");
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,55 +85,55 @@ export function AskPanel({ matchId }: AskPanelProps) {
   return (
     <section
       aria-label="Ask the Match"
-      className="flex flex-col rounded-2xl border border-slate-800 bg-slate-900/50 p-4"
+      className="stadium-card flex flex-col p-4"
     >
-      <div className="mb-3 flex items-center justify-between gap-2">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
         <div>
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+          <h2 className="font-display text-xs font-bold uppercase tracking-wider text-[#F4F7F4]">
             Ask the Match
           </h2>
-          <p className="mt-0.5 text-[11px] text-slate-400">
+          <p className="mt-0.5 text-[11px] text-[#929F96]">
             Grounded strictly in live DB stats
           </p>
         </div>
 
         {ttsSupported && (
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2 py-1 text-[11px] text-slate-300">
+          <label className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[#26332B] bg-[#101713] px-2 py-1 text-[10px] font-medium text-[#929F96]">
             <input
               type="checkbox"
               checked={readAloud}
               onChange={(e) => setReadAloud(e.target.checked)}
-              className="h-3.5 w-3.5 accent-emerald-500"
+              className="h-3 w-3 accent-[#B6FF5C]"
             />
-            <span>Read aloud</span>
+            <span>Voice</span>
           </label>
         )}
       </div>
 
-      {/* Starter chips */}
-      <div className="mb-3 flex flex-wrap gap-1.5">
+      {/* Pill-shaped suggested questions */}
+      <div className="no-scrollbar mb-2.5 flex gap-1.5 overflow-x-auto pb-0.5">
         {STARTER_CHIPS.map((chip) => (
           <button
             key={chip}
             type="button"
             disabled={asking}
             onClick={() => void submitQuestion(chip)}
-            className="rounded-full border border-slate-700 bg-slate-950/70 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-sky-500/50 hover:bg-sky-500/10 hover:text-sky-200 disabled:opacity-50"
+            className="shrink-0 rounded-full border border-[#26332B] bg-[#101713] px-2.5 py-1 text-[11px] font-medium text-[#929F96] transition-colors hover:border-[#36D99A]/60 hover:bg-[#36D99A]/10 hover:text-[#36D99A] disabled:opacity-45"
           >
             {chip}
           </button>
         ))}
       </div>
 
-      {/* Input + Prominent Voice Mic Button */}
+      {/* Input + Glowing #B6FF5C Voice Mic button */}
       <form onSubmit={handleSubmit} className="flex gap-2">
         <input
           type="text"
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="Ask about score, batters, bowlers..."
+          placeholder="Ask score, top scorer, CRR..."
           aria-label="Ask a question about the match"
-          className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-xs text-white placeholder:text-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          className="min-w-0 flex-1 rounded-xl border border-[#26332B] bg-[#090D0B] px-3 py-2 text-xs text-[#F4F7F4] placeholder:text-[#929F96]/60 focus:border-[#B6FF5C] focus:outline-none focus:ring-1 focus:ring-[#B6FF5C]"
         />
 
         <button
@@ -148,10 +148,10 @@ export function AskPanel({ matchId }: AskPanelProps) {
               : "Voice input not supported in this browser"
           }
           aria-label={isListening ? "Stop voice input" : "Ask by voice"}
-          className={`inline-flex shrink-0 items-center justify-center rounded-xl border px-3 py-2.5 transition disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`inline-flex shrink-0 items-center justify-center rounded-xl border px-3 py-2 transition-opacity disabled:cursor-not-allowed disabled:opacity-40 ${
             isListening
-              ? "animate-pulse border-rose-500 bg-rose-500/20 text-rose-300"
-              : "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
+              ? "anim-live-pulse border-[#B6FF5C] bg-[#B6FF5C] text-[#090D0B]"
+              : "border-[#B6FF5C]/40 bg-[#B6FF5C]/10 text-[#B6FF5C] hover:opacity-90"
           }`}
         >
           <svg
@@ -172,7 +172,7 @@ export function AskPanel({ matchId }: AskPanelProps) {
         <button
           type="submit"
           disabled={asking || !question.trim()}
-          className="shrink-0 rounded-xl bg-sky-500 px-3.5 py-2.5 text-xs font-bold text-slate-950 transition hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-50"
+          className="shrink-0 rounded-xl bg-[#36D99A] px-3 py-2 text-xs font-semibold text-[#090D0B] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {asking ? "..." : "Ask"}
         </button>
@@ -181,45 +181,45 @@ export function AskPanel({ matchId }: AskPanelProps) {
       {isListening && (
         <p
           role="status"
-          className="mt-2 flex items-center gap-2 text-xs font-semibold text-rose-300"
+          className="mt-2 flex items-center gap-2 text-xs font-semibold text-[#B6FF5C]"
         >
-          <span className="h-2 w-2 rounded-full bg-rose-500 animate-ping" />
-          Listening... speak your cricket question
+          <span className="h-2 w-2 rounded-full bg-[#B6FF5C] anim-live-pulse" />
+          Listening... speak your question
         </p>
       )}
 
       {(error || voiceError) && (
         <div
           role="alert"
-          className="mt-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-300"
+          className="mt-2 rounded-xl border border-[#FF5C68]/40 bg-[#FF5C68]/10 px-3 py-1.5 text-xs font-medium text-[#FF5C68]"
         >
           {error || voiceError}
         </div>
       )}
 
-      <div className="mt-3 max-h-64 space-y-2.5 overflow-y-auto pr-1">
+      <div className="stadium-scroll mt-3 max-h-48 min-h-[84px] space-y-2 overflow-y-auto pr-1">
         {asking && (
           <div
-            className="animate-pulse rounded-xl border border-sky-500/20 bg-sky-500/5 p-3"
+            className="animate-pulse rounded-xl border border-[#36D99A]/30 bg-[#101713] p-2.5"
             aria-label="Computing grounded answer"
           >
-            <div className="h-3 w-1/3 rounded bg-slate-800" />
-            <div className="mt-2 h-3.5 w-full rounded bg-slate-800/80" />
+            <div className="h-3 w-1/3 rounded bg-[#26332B]" />
+            <div className="mt-1.5 h-3.5 w-full rounded bg-[#26332B]/70" />
           </div>
         )}
 
         {history.length === 0 && !asking ? (
-          <p className="rounded-xl border border-dashed border-slate-800 py-5 text-center text-xs text-slate-400">
-            Tap a starter chip, type, or use the mic to query live match stats.
+          <p className="rounded-xl border border-dashed border-[#26332B] py-5 text-center text-xs text-[#929F96]">
+            Tap a chip, type, or use the mic to query live stats.
           </p>
         ) : (
           history.map((item) => (
             <article
               key={item.id}
-              className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
+              className="rounded-xl border border-[#26332B] bg-[#101713] p-2.5 text-xs"
             >
-              <p className="font-semibold text-sky-300">{item.question}</p>
-              <p className="mt-1.5 leading-relaxed text-slate-200">
+              <p className="font-semibold text-[#B6FF5C]">{item.question}</p>
+              <p className="mt-1 leading-relaxed text-[#F4F7F4]">
                 {item.answer}
               </p>
             </article>
@@ -228,4 +228,4 @@ export function AskPanel({ matchId }: AskPanelProps) {
       </div>
     </section>
   );
-}
+});
