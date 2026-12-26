@@ -53,6 +53,18 @@ class WSHub:
     def active_listener_count(self, match_id: str) -> int:
         return len(self._clients.get(match_id, ()))
 
+    def active_client_count(self, match_id: str) -> int:
+        return self.active_listener_count(match_id)
+
+    def update_ball_commentary(self, match_id: str, seq: int, commentary: str) -> None:
+        buf = self._ring_buffers.get(match_id)
+        if not buf:
+            return
+        for item in reversed(buf):
+            if item.get("seq") == seq:
+                item["commentary"] = commentary
+                return
+
     def broadcast(self, match_id: str, message: dict[str, Any]) -> None:
         clients = list(self._clients.get(match_id, ()))
         for client in clients:

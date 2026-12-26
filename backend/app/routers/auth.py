@@ -24,7 +24,7 @@ async def signup(body: SignupRequest, db: AsyncSession = Depends(get_db)) -> Aut
     email = body.email.strip().lower()
     if "@" not in email or "." not in email.split("@")[-1]:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid email address",
         )
 

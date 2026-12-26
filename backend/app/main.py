@@ -7,8 +7,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app.auth import seed_initial_data
 from app.db import async_session_factory, init_db
-from app.engines.simulator import run_demo_simulator, warm_ring_buffer
-from app.routers import auth, matches, ws
+from app.engines.simulator import (
+    drain_background_tasks,
+    run_demo_simulator,
+    warm_ring_buffer,
+)
+from app.routers import ask, auth, chat, matches, predictions, ws
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 
@@ -31,12 +35,16 @@ async def lifespan(_app: FastAPI):
             await sim_task
         except asyncio.CancelledError:
             pass
+        await drain_background_tasks()
 
 
 app = FastAPI(title="Krikbuzz Live", lifespan=lifespan)
 
 app.include_router(auth.router)
 app.include_router(matches.router)
+app.include_router(predictions.router)
+app.include_router(chat.router)
+app.include_router(ask.router)
 app.include_router(ws.router)
 
 

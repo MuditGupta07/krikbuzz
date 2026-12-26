@@ -43,7 +43,6 @@ async def live_server():
 
         db_mod.engine = test_engine
         db_mod.async_session_factory = test_session_factory
-        sim_mod.async_session_factory = test_session_factory
         ws_mod.async_session_factory = test_session_factory
         main_mod.async_session_factory = test_session_factory
         sim_mod._match_locks.clear()
@@ -229,8 +228,10 @@ async def test_slice1_ws_replay_and_50_client_fanout(live_server):
                 json={"runs_off_bat": 6},
             )
             live_seq = r_live.json()["seq"]
-            live_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
-            assert live_msg["type"] == "ball"
+            while True:
+                live_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
+                if live_msg.get("type") == "ball":
+                    break
             assert live_msg["seq"] == live_seq
             assert live_seq > received_missed[-1]
 

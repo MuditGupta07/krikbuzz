@@ -109,7 +109,7 @@ async def simulate_ball(
             wicket_type=body.wicket_type,
         )
     try:
-        return await publish_ball(match_id, delivery)
+        return await publish_ball(match_id, delivery, force_commentary_llm=True)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)

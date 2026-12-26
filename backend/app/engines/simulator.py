@@ -4,8 +4,13 @@ from collections import defaultdict
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import db as db_mod
 from app.config import get_settings
-from app.db import async_session_factory
+from app.engines.ai_service import (
+    generate_and_broadcast_commentary,
+    generate_and_broadcast_innings_summary,
+)
+from app.engines.predictions import get_leaderboard, score_completed_over
 from app.engines.scorecard import (
     DeliveryInput,
     InningsState,
@@ -18,6 +23,24 @@ from app.engines.ws_hub import ws_hub
 from app.models import Ball, Match
 
 _match_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _track_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+async def drain_background_tasks() -> None:
+    pending = list(_background_tasks)
+    if not pending:
+        return
+    for task in pending:
+        task.cancel()
+    await asyncio.gather(*pending, return_exceptions=True)
+    _background_tasks.clear()
 
 BATTERS_IND = ["R. Sharma", "Y. Jaiswal", "V. Kohli", "S. Yadav", "H. Pandya", "R. Jadeja"]
 BOWLERS_AUS = ["M. Starc", "P. Cummins", "J. Hazlewood", "A. Zampa", "G. Maxwell"]
@@ -121,15 +144,20 @@ async def _prune_old_demo_cycles(db: AsyncSession, match_id: str, current_cycle:
 async def publish_ball(
     match_id: str,
     ball_input: DeliveryInput | None = None,
-    session_factory=async_session_factory,
+    session_factory=None,
+    force_commentary_llm: bool = False,
 ) -> dict:
     """
     Single locked ball publisher for both simulator and admin /simulate.
     Guarantees strictly monotonic seq per match with zero collisions.
     """
+    factory = session_factory or db_mod.async_session_factory
     lock = get_match_lock(match_id)
+    leaderboard_payload: dict | None = None
+    completed_innings_info: tuple[int, int] | None = None
+
     async with lock:
-        async with session_factory() as db:
+        async with factory() as db:
             match_res = await db.execute(select(Match).where(Match.id == match_id))
             match = match_res.scalar_one_or_none()
             if match is None:
@@ -191,10 +219,24 @@ async def publish_ball(
                 commentary=None,
             )
             db.add(ball)
+            await db.flush()
 
             match.last_seq = next_seq
             match.current_cycle = result.next_state.match_cycle
             match.current_innings = result.next_state.innings
+
+            over_scored = False
+            over_runs = 0
+            actual_bucket = ""
+            if result.over_completed or result.innings_completed:
+                _, over_runs, actual_bucket = await score_completed_over(
+                    db,
+                    match_id,
+                    state.match_cycle,
+                    state.innings,
+                    result.over_number,
+                )
+                over_scored = True
 
             await _prune_old_demo_cycles(db, match_id, match.current_cycle)
             await db.commit()
@@ -202,13 +244,52 @@ async def publish_ball(
 
             payload = ball_to_dict(ball)
 
+            if over_scored:
+                leaderboard = await get_leaderboard(db, match_id)
+                leaderboard_payload = {
+                    "type": "leaderboard",
+                    "match_id": match_id,
+                    "match_cycle": state.match_cycle,
+                    "innings": state.innings,
+                    "over": result.over_number,
+                    "over_runs": over_runs,
+                    "actual_bucket": actual_bucket,
+                    "leaderboard": leaderboard,
+                }
+
+            if result.innings_completed:
+                completed_innings_info = (state.match_cycle, state.innings)
+
         ws_hub.append_ball(match_id, payload)
         ws_hub.broadcast(match_id, payload)
+
+        if leaderboard_payload is not None:
+            ws_hub.broadcast(match_id, leaderboard_payload)
+
+        # Non-blocking async commentary & innings summary after ball broadcast
+        _track_task(
+            generate_and_broadcast_commentary(
+                payload,
+                force_llm=force_commentary_llm,
+                session_factory=factory,
+            )
+        )
+        if completed_innings_info is not None:
+            cycle_done, innings_done = completed_innings_info
+            _track_task(
+                generate_and_broadcast_innings_summary(
+                    match_id,
+                    cycle_done,
+                    innings_done,
+                    session_factory=factory,
+                )
+            )
         return payload
 
 
-async def warm_ring_buffer(match_id: str, session_factory=async_session_factory) -> None:
-    async with session_factory() as db:
+async def warm_ring_buffer(match_id: str, session_factory=None) -> None:
+    factory = session_factory or db_mod.async_session_factory
+    async with factory() as db:
         res = await db.execute(
             select(Ball)
             .where(Ball.match_id == match_id)

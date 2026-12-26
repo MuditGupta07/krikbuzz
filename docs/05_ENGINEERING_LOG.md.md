@@ -3,8 +3,8 @@
 > Keep this updated after every slice. Log only real bugs encountered during implementation here—architectural choices belong in `03_DECISIONS_AND_CONSTRAINTS.md`.
 
 ## Sprint Status
-- [ ] Slice 1: Auth, Ball APIs, WebSocket Replay & Early Live Deploy (Singapore)
-- [ ] Slice 2: Predictions (`nextOver`), Leaderboard & Moderated Fan Chat
+- [x] Slice 1: Auth, Ball APIs, WebSocket Replay & Early Live Deploy (Singapore)
+- [x] Slice 2: Predictions (`nextOver`), Leaderboard & Moderated Fan Chat
 - [ ] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
 - [ ] Slice 4: Bonus (Voice Ask), Final Live Verification, Docs & Submit
 
@@ -13,7 +13,12 @@
 ## Real Bugs Encountered & Fixes (Walkthrough Goldmine)
 | Date | Area | What Broke | Root Cause | Fix & Verification |
 | :--- | :--- | :--- | :--- | :--- |
-| | | | | |
+| 2026-12-26 | `ws_hub.py` (`WSClient`) | `TypeError: unhashable type: 'WSClient'` when adding a WebSocket client to `self._clients[match_id]` set | `@dataclass` with mutable fields (`deque`, `asyncio.Queue`) generates `__eq__` and sets `__hash__ = None` | Added `@dataclass(eq=False)` on `WSClient` for identity-based hashing; verified via WS replay and 50-client fan-out tests |
+| 2026-12-26 | `test_slice1_contract.py` (Windows SQLite teardown) | `PermissionError: [WinError 32]` during `TemporaryDirectory` cleanup after fixture teardown | On Windows, `aiosqlite` can briefly keep a file handle open on the temp DB file after `engine.dispose()` | Used `tempfile.TemporaryDirectory(ignore_cleanup_errors=True)` in the test fixture; teardown passes cleanly |
+| 2026-12-26 | `config.py` (`JWT_SECRET`) | PyJWT `InsecureKeyLengthWarning` (HMAC key below 32 bytes for HS256) | Default `JWT_SECRET` (`"dev-secret-change-in-production"`) was 31 bytes | Updated default `JWT_SECRET` to >=32 bytes (`"dev-secret-change-in-production-min-32-bytes"`); zero warnings on `pytest` |
+| 2026-12-26 | `simulator.py` / `ai_service.py` (`session_factory`) | Contract tests saw `0` balls after `/simulate` and `201` on locked prediction | Default param `session_factory=async_session_factory` bound at function definition time before test fixtures swapped `db.async_session_factory` | Changed defaults to `session_factory=None` and resolved `db_mod.async_session_factory` at call time; all REST/WS DB reads and writes share the active factory |
+| 2026-12-26 | `test_slice2_contract.py` (background demo loop) | `over=0` returned `409` on initial prediction and Ask test saw 5 balls instead of 4 | `run_demo_simulator` emits ball #1 immediately on lifespan startup before sleeping | Patched `main_mod.run_demo_simulator` inside `slice2_server` fixture to wait on `stop_event`; production startup stays immediately live |
+| 2026-12-26 | `routers/chat.py`, `routers/auth.py` | Starlette deprecation warning on `HTTP_422_UNPROCESSABLE_ENTITY` | Starlette 1.11+ deprecates the old constant name | Switched to `HTTP_422_UNPROCESSABLE_CONTENT`; zero warnings on `pytest` |
 
 ---
 

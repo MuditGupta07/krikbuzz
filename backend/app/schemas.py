@@ -83,3 +83,51 @@ class SimulateBallRequest(BaseModel):
     extra_type: Literal["wide", "noball", "bye", "legbye"] | None = None
     is_wicket: bool = False
     wicket_type: str | None = None
+
+
+class PredictionCreateRequest(BaseModel):
+    innings: int = Field(ge=1, le=2)
+    over: int = Field(ge=0, le=19)
+    bucket: Literal["0-5", "6-10", "11+"]
+
+
+class PredictionOut(BaseModel):
+    id: int
+    match_id: str
+    user_id: str
+    match_cycle: int
+    innings: int
+    over: int
+    bucket: Literal["0-5", "6-10", "11+"]
+    points: int | None = None
+    created_at: datetime | str
+
+
+class LeaderboardEntryOut(BaseModel):
+    rank: int
+    user_id: str
+    name: str
+    points: int
+    correct_predictions: int
+    total_predictions: int
+
+
+class ChatCreateRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class ChatMessageOut(BaseModel):
+    id: int
+    match_id: str
+    user_id: str
+    user_name: str
+    text: str
+    created_at: datetime | str
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+
+
+class AskResponse(BaseModel):
+    answer: str
