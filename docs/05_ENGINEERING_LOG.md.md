@@ -7,7 +7,7 @@
 - [x] Slice 2: Predictions (`nextOver`), Leaderboard & Moderated Fan Chat
 - [x] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
 - [x] Slice 3.5: Stadium Afterdark Redesign, Quick Reactions & 60fps Perf Guardrails
-- [ ] Slice 4: Bonus (Voice Ask), Final Live Verification, Docs & Submit
+- [x] Slice 4: Bonus (Voice Ask + B2 PWA), Live Verification Script & Submission Docs
 
 ---
 
@@ -35,7 +35,7 @@
 - [ ] Zero secrets in repo or Git history (`git log -p` checked)
 - [ ] Live link works in an Incognito window (REST + WS + UI)
 - [ ] 50-client WS test passes on live Singapore URL (<1s fan-out + ordered reconnect replay)
-- [ ] `README.md` has setup, `.env.example`, `fan` & `admin` test logins, feature status, 20k-ball window note, AI usage log
-- [ ] `ARCHITECTURE.md` has diagram, data model, and trade-offs
+- [x] `README.md` has setup, `.env.example`, `fan` & `admin` test logins, feature status, 20k-ball window note, AI usage log
+- [x] `ARCHITECTURE.md` has diagram, data model, and trade-offs
 - [ ] Exact endpoint paths and response keys verified against brief
 - [ ] 10-min external health ping active on `/api/health`

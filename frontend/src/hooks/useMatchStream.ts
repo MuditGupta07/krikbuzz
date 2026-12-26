@@ -10,8 +10,53 @@ import type {
 } from "../types";
 
 const MAX_BALLS = 120;
+const MAX_CACHED_BALLS = 30;
 const MAX_CHAT = 100;
 const MAX_BACKOFF_MS = 10_000;
+
+interface CachedScorecard {
+  match: MatchSummary | null;
+  balls: BallEvent[];
+  savedAt: string;
+}
+
+function cacheKey(matchId: string): string {
+  return `krikbuzz_scorecard_cache_${matchId}`;
+}
+
+function readCachedScorecard(matchId: string): CachedScorecard | null {
+  try {
+    const raw = localStorage.getItem(cacheKey(matchId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedScorecard;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      match: parsed.match ?? null,
+      balls: Array.isArray(parsed.balls) ? parsed.balls.slice(0, MAX_CACHED_BALLS) : [],
+      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedScorecard(
+  matchId: string,
+  match: MatchSummary | null,
+  balls: BallEvent[]
+): void {
+  if (!match && balls.length === 0) return;
+  try {
+    const payload: CachedScorecard = {
+      match,
+      balls: balls.slice(0, MAX_CACHED_BALLS),
+      savedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(cacheKey(matchId), JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / privacy-mode errors
+  }
+}
 
 export interface MatchStreamState {
   match: MatchSummary | null;
@@ -22,14 +67,29 @@ export interface MatchStreamState {
   inningsSummary: InningsSummaryEvent | null;
   dismissInningsSummary: () => void;
   connectionStatus: ConnectionStatus;
+  isOffline: boolean;
+  hasCachedData: boolean;
   initialLoading: boolean;
   initialError: string | null;
   reloadInitialData: () => Promise<void>;
 }
 
 export function useMatchStream(matchId = "demo"): MatchStreamState {
-  const [match, setMatch] = useState<MatchSummary | null>(null);
-  const [balls, setBalls] = useState<BallEvent[]>([]);
+  const initialCacheRef = useRef<CachedScorecard | null>(null);
+  if (initialCacheRef.current === null) {
+    initialCacheRef.current = readCachedScorecard(matchId) ?? {
+      match: null,
+      balls: [],
+      savedAt: "",
+    };
+  }
+
+  const [match, setMatch] = useState<MatchSummary | null>(
+    () => initialCacheRef.current?.match ?? null
+  );
+  const [balls, setBalls] = useState<BallEvent[]>(
+    () => initialCacheRef.current?.balls ?? []
+  );
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [lastScoredInfo, setLastScoredInfo] = useState<{
     over: number;
@@ -40,13 +100,32 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
   const [inningsSummary, setInningsSummary] =
     useState<InningsSummaryEvent | null>(null);
   const [connectionStatus, setConnectionStatus] =
-    useState<ConnectionStatus>("reconnecting");
+    useState<ConnectionStatus>(() =>
+      typeof navigator !== "undefined" && !navigator.onLine
+        ? "error"
+        : "reconnecting"
+    );
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine
+  );
   const [initialLoading, setInitialLoading] = useState(true);
   const [initialError, setInitialError] = useState<string | null>(null);
 
-  const lastSeqRef = useRef<number>(0);
+  const lastSeqRef = useRef<number>(
+    initialCacheRef.current?.balls[0]?.seq ?? 0
+  );
+  const forceReconnectRef = useRef<(() => void) | null>(null);
+
+  // Persist latest match scorecard + last 30 balls for offline viewing (B2)
+  useEffect(() => {
+    writeCachedScorecard(matchId, match, balls);
+  }, [matchId, match, balls]);
 
   const reloadInitialData = useCallback(async () => {
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setInitialLoading(false);
+      return;
+    }
     setInitialLoading(true);
     setInitialError(null);
     try {
@@ -71,9 +150,12 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
         return merged.slice(-MAX_CHAT);
       });
     } catch (err) {
-      setInitialError(
-        err instanceof Error ? err.message : "Failed to load match data"
-      );
+      // Suppress noisy error banner if offline with cached scorecard available
+      if (typeof navigator !== "undefined" && navigator.onLine) {
+        setInitialError(
+          err instanceof Error ? err.message : "Failed to load match data"
+        );
+      }
     } finally {
       setInitialLoading(false);
     }
@@ -81,6 +163,25 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
 
   useEffect(() => {
     void reloadInitialData();
+  }, [reloadInitialData]);
+
+  // Listen to browser online/offline events & catch up automatically
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      void reloadInitialData();
+      forceReconnectRef.current?.();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setConnectionStatus("error");
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
   }, [reloadInitialData]);
 
   useEffect(() => {
@@ -91,6 +192,11 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
 
     const connect = () => {
       if (closedByUnmount) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setConnectionStatus("error");
+        return;
+      }
+
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
       const url = `${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(
         matchId
@@ -211,6 +317,10 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
 
       ws.onclose = () => {
         if (closedByUnmount) return;
+        if (typeof navigator !== "undefined" && !navigator.onLine) {
+          setConnectionStatus("error");
+          return;
+        }
         setConnectionStatus("reconnecting");
         const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** attempt);
         attempt += 1;
@@ -218,10 +328,25 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
       };
     };
 
+    forceReconnectRef.current = () => {
+      if (closedByUnmount) return;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      attempt = 0;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      } else {
+        connect();
+      }
+    };
+
     connect();
 
     return () => {
       closedByUnmount = true;
+      forceReconnectRef.current = null;
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (ws) ws.close();
     };
@@ -240,6 +365,8 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
     inningsSummary,
     dismissInningsSummary,
     connectionStatus,
+    isOffline: !isOnline,
+    hasCachedData: match !== null || balls.length > 0,
     initialLoading,
     initialError,
     reloadInitialData,

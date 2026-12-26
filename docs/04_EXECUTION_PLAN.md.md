@@ -90,9 +90,9 @@ krikbuzz-live/
 - [x] Add Over Timeline pills, Top-3 Podium Leaderboard, and quick cricket-reaction chips in Fan Chat.
 
 ### Slice 4 — Bonus, Final Verification & Docs (Sun Dec 27, Afternoon–Evening: ~5 hrs)
-- [ ] Implement **B1: Voice "Ask the Match"** (Web Speech API mic button + live transcript).
-- [ ] *(Optional — only if all 100 mandatory pts + 50-client live test are green)* Implement **B2: PWA Offline Scorecard** (`vite-plugin-pwa` + `localStorage` cache).
-- [ ] Run full `pytest` unit + contract + 50-client WS suite against **live Render URL**.
-- [ ] Test live URL in **Incognito Window** (desktop + mobile DevTools).
-- [ ] Finalize `README.md`, `ARCHITECTURE.md`, and 3-line submission summary.
+- [x] Implement **B1: Voice "Ask the Match"** (Web Speech API mic button + live transcript).
+- [x] Implement **B2: PWA Offline Scorecard** (`vite-plugin-pwa` manifest + Workbox static caching + `localStorage` scorecard cache with offline banner & auto `?since=<seq>` catch-up).
+- [x] Create live-deployment verification script (`backend/tests/test_live_deploy.py`) for Render (`https://krikbuzz-l9yy.onrender.com`).
+- [ ] Run `python backend/tests/test_live_deploy.py https://krikbuzz-l9yy.onrender.com` against the live Render URL & test in an Incognito Window.
+- [x] Finalize `README.md` and `ARCHITECTURE.md`.
 - [ ] **Submit on AccioJob portal well before 11:59 PM IST.**

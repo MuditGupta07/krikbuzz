@@ -138,7 +138,23 @@ export default function App() {
       />
 
       <main className="mx-auto max-w-[1440px] space-y-3.5 px-3 pb-24 pt-3 sm:px-5 lg:pb-6 lg:pt-4">
-        {stream.initialError && (
+        {stream.isOffline && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-xs font-medium text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
+              <span>
+                Offline — showing cached scorecard
+                {!stream.hasCachedData ? " (no cached deliveries yet)" : ""}. Will auto-sync on reconnect.
+              </span>
+            </div>
+          </div>
+        )}
+
+        {stream.initialError && !stream.isOffline && (
           <div
             role="alert"
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FF5C68]/40 bg-[#FF5C68]/10 px-4 py-2.5 text-xs text-[#FF5C68]"
