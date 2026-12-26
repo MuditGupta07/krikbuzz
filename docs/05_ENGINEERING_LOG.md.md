@@ -5,7 +5,7 @@
 ## Sprint Status
 - [x] Slice 1: Auth, Ball APIs, WebSocket Replay & Early Live Deploy (Singapore)
 - [x] Slice 2: Predictions (`nextOver`), Leaderboard & Moderated Fan Chat
-- [ ] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
+- [x] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
 - [ ] Slice 4: Bonus (Voice Ask), Final Live Verification, Docs & Submit
 
 ---
