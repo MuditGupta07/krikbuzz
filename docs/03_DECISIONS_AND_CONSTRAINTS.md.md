@@ -1,0 +1,36 @@
+# 03 — Architectural Decisions (ADRs) & Constraints
+
+## Architectural Decision Records
+
+### ADR-01: Single-Origin Deployment in Singapore (FastAPI Serving Vite `dist/`)
+- **Decision:** Build React/Vite into static assets and mount `frontend/dist` inside FastAPI on Render (Singapore region), co-located with Supabase (Singapore region).
+- **Why:** Submission accepts one live URL; automated tests hit both `/api/*` and `/ws` on that host. Vercel free-tier rewrites do not proxy WebSockets. Co-locating Render and Supabase in Singapore minimizes DB round-trip latency for the 50-client test.
+- **Keep-Alive:** External 10-min ping (`cron-job.org` / UptimeRobot) to `GET /api/health` prevents Render's 15-min spin-down. Keep only 1 free Render web service in the workspace (750 hrs/month cap).
+
+### ADR-02: Supabase PostgreSQL via Session Pooler (IPv4) + 20,000-Ball Window
+- **Decision:** Use Supabase strictly as hosted PostgreSQL via its **Session Pooler** connection string (IPv4, port `5432`).
+- **Why:** Supabase's direct connection is IPv6-only by default (unreachable from Render). Neon's free tier caps at 100 CU-hours/month (~16.6 days of 24/7 writes), whereas Supabase has no compute-hour cap.
+- **Storage Hygiene:** Keep ~20,000 recent balls (~16+ hours of history for `since=0` tests, ~10–15 MB in Postgres). When pruning, delete only **whole finished match cycles** while keeping `seq` strictly increasing. Document this window in `README.md`.
+
+### ADR-03: Non-Blocking `bcrypt` on 0.1 vCPU
+- **Decision:** Run `bcrypt` password hashing/verification inside `await asyncio.to_thread(...)` (with `rounds=10`).
+- **Why:** Render's free instance provides 0.1 vCPU. Running CPU-bound `bcrypt` on the main event loop during signup/login would stall WebSocket heartbeats and ball fan-out.
+
+### ADR-04: Per-Client Bounded WebSocket Queues + Locked Ball Publisher
+- **Decision:** Route all ball creation (simulator + `/simulate`) through one `asyncio.Lock` per match, and give each WebSocket client an `asyncio.Queue(maxsize=50)` with its own sender task.
+- **Why:** Prevents `seq` collisions between simulator and admin calls, and prevents one slow mobile connection from stalling the other 49 clients (which `asyncio.gather` would do).
+
+### ADR-05: Isolated LLM Quotas + Intent Router + Local Hinglish Moderation
+- **Decision:** Separate providers/models for Commentary (**Groq**, active-listener gated, 2s timeout) vs. Ask/Moderation (**Gemini**, 8s timeout for Ask, 2s for Moderation), backed by deterministic fallbacks.
+- **Why:** Prevents 3-second commentary from starving Ask or Moderation quotas. Using an Intent Router + numeric regex guardrail guarantees "Ask the Match" never invents stats. Running a local English + Hinglish filter first guarantees `422` abuse blocking even at zero LLM quota.
+
+### ADR-06: Prediction Window (`nextOver`) & Bonus Prioritization
+- **Decision:** Expose `nextOver` in match state, accept predictions only for that next unstarted over (~18s window), and display the countdown clearly in the UI. Ship **Voice "Ask the Match"** first to lock in the +30 bonus; add **Offline PWA** only after all 100 mandatory points and the 50-client live test pass.
+
+---
+
+## Non-Negotiable Engineering Invariants
+1. **Never block the FastAPI event loop:** All DB (`asyncpg`), HTTP (`httpx.AsyncClient`), and CPU-bound (`bcrypt` via `asyncio.to_thread`) work must be non-blocking.
+2. **`seq` never resets, collides, or decreases** for a given `match_id`, even across server restarts or `demo` match loops.
+3. **LLM never blocks ball delivery:** Ball JSON broadcasts first; commentary arrives asynchronously.
+4. **No secrets in Git:** `.env` gitignored; `.env.example` committed with placeholder keys only.
