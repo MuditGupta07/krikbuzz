@@ -10,7 +10,7 @@ A real-time, mobile-first cricket match centre built for the **AccioJob India AI
 
 ## What It Is
 
-Krikbuzz Live streams an always-live simulated T20 match (`demo`: IND vs AUS, emitting 1 delivery every 3 seconds forever across match cycles) with zero-gap WebSocket reconnect replay, exact ball-by-ball scorekeeping, over-run predictions with a live podium leaderboard, rate-limited & moderated fan chat with quick cricket reactions, async AI commentary, grounded "Ask the Match" Q&A (with Voice input), and an offline-capable PWA scorecard.
+Krikbuzz Live streams an always-live simulated T20 match (`demo`: IND vs AUS, emitting 1 delivery every **2.5 seconds** forever across match cycles) with zero-gap WebSocket reconnect replay, exact ball-by-ball scorekeeping, over-run predictions with a live podium leaderboard, rate-limited & moderated fan chat with quick cricket reactions, async AI commentary, grounded "Ask the Match" Q&A (with Voice input), and an offline-capable PWA scorecard.
 
 The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, **Broadcast Light**, **Midnight Gold**), **EN / Hinglish / हिंदी** localization, **Play/Pause Live Commentary** audio, **one-tap Shareable Score Card**, and subtle **Web Audio API Stadium SFX** — all backed by `React.memo` render isolation, capped DOM lists, and GPU-composited animations.
 
@@ -33,16 +33,16 @@ The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, *
 | :--- | :--- | :--- | :--- |
 | **M1** | Auth & Roles (JWT + `bcrypt`) | ✅ Complete | `asyncio.to_thread` bcrypt (rounds=10); server-side `fan`/`admin` RBAC |
 | **M2** | Live Feed & Data Model | ✅ Complete | Locked `publish_ball()`, monotonic `seq`, deterministic crease tracking, Innings-2 target chase, **Live Crease Bar & Full Scorecard Modal** |
-| **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out `<1s`, capped fresh-load replay (last 100 balls on `since=0`), per-client bounded queue (`maxsize=50`), buffer-during-replay handshake |
+| **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out **`0.204s`** live; `since=0`/omitted capped (`100` WS / `150` REST), `since > 0` paginated (`500`/page WS, uncapped default REST cursor), per-client bounded queue (`maxsize=50`) |
 | **M4** | Over Predictions & Leaderboard | ✅ Complete | `0-5`, `6-10`, `11+`, `nextOver` locking, DB unique constraint, 10/3/0 auto-scoring, podium leaderboard |
 | **M5** | Moderated Fan Chat | ✅ Complete | Sliding window (`5 msgs / 10s` → `429`), local EN/Hinglish/Devanagari filter → Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`) → `422`, quick reactions |
-| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Batched end-of-over `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) commentary over immediate templates; Ask/Summary via Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) → `gemini-3.1-flash-lite` fallback; per-model 429 cooldown |
-| **M7** | Product Quality & Engineering | ✅ Complete | 3 themes, EN/Hinglish/हिंदी, Play/Pause audio, Share Score card, Web Audio SFX, ARIA/keyboard nav, GitHub Actions CI, **28 passed** tests |
+| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Batched end-of-over `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`, `20s` bg timeout) over immediate templates; Ask/Summary via Groq `openai/gpt-oss-120b` → `gemini-3.1-flash-lite` w/ 1st-innings + chase grounding, `_FIRST_NAMES`, per-model 429 cooldown |
+| **M7** | Product Quality & Engineering | ✅ Complete | 3 themes, EN/Hinglish/हिंदी, Play/Pause audio, Share Score card, Web Audio SFX, ARIA/keyboard nav, GitHub Actions CI, **31 passed** tests |
 | **G2** | AI Innings Summary | ✅ Complete | Async 3-highlight banner broadcast via WS (`"type": "innings_summary"`) on innings end |
 | **B1** | Voice "Ask the Match" (Bonus) | ✅ Complete | Web Speech API (`SpeechRecognition`) mic input + optional `speechSynthesis` read-aloud toggle |
 | **B2** | PWA Offline Scorecard (Bonus) | ✅ Complete | `vite-plugin-pwa` manifest + Workbox caching + `localStorage` scorecard cache with `?since=<seq>` catch-up |
 
-> **Storage Hygiene Note (20,000-Ball Window):** For the always-live `demo` match, Krikbuzz retains approximately the latest **20,000 deliveries** (~16+ hours of continuous history for `since=0` replay tests). Pruning deletes only **whole completed older match cycles**, ensuring `seq` remains strictly monotonically increasing across loops and restarts.
+> **Storage Hygiene Note (20,000-Ball Window):** For the always-live `demo` match, Krikbuzz retains approximately the latest **20,000 deliveries** (~16+ hours of continuous history). Pruning deletes only **whole completed older match cycles**, ensuring `seq` remains strictly monotonically increasing across loops and restarts; balls pruned past this window are no longer recoverable.
 
 ---
 
@@ -56,7 +56,7 @@ The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, *
 | `GET` | `/api/matches` | Public | Lists matches including `demo` with full `scorecard` & `nextOver` |
 | `GET` | `/api/matches/:id` | Public | Single match detail with full live `scorecard` |
 | `GET` | `/api/matches/:id/scorecard` | Public | Full batting/bowling tables, `striker`, `non_striker`, `yet_to_bat`, `target`, `runs_needed`, `required_run_rate`, `match_result` |
-| `GET` | `/api/matches/:id/balls?since=<seq>&limit=150` | Public | `{ "balls": [...] }` (latest `limit` when `since=0`; strictly `seq > since` ASC otherwise) |
+| `GET` | `/api/matches/:id/balls?since=<seq>&limit=<n>` | Public | `{ "balls": [...] }` (latest `150` default when `since=0`; strictly `seq > since` ASC with no default cap when `since > 0`) |
 | `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Zero-gap replay + live `ball`, `commentary`, `chat`, `leaderboard`, `innings_summary` |
 | `POST` | `/api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }`; rejects started/duplicate overs |
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked users with points & exact picks |
@@ -99,13 +99,19 @@ npm run dev     # Optional hot-reload dev server (proxies /api and /ws to :8000)
 
 ### 4. Automated Verification
 ```powershell
-# Unit + REST/WS contract + local 50-client fan-out tests (28 passed)
+# Unit + REST/WS contract + local 50-client fan-out tests (31 passed)
 cd backend
 python -m pytest -v
 
 # Live deployment verification against Render (REST + RBAC + 50-client WSS + replay + Ask)
 python tests/test_live_deploy.py https://krikbuzz-l9yy.onrender.com
 ```
+
+**Latest Verified Live Deployment Run (`test_live_deploy.py`):**
+- 50-concurrent-client WSS fan-out delivered in **`0.204s`** (`< 1s` requirement).
+- `GET /api/matches/demo/balls?since=0` capped cleanly at **`150` balls**.
+- Zero-gap ordered WSS reconnect replay verified.
+- Admin simulate RBAC verified (`403` fan / `200` admin).
 
 ---
 

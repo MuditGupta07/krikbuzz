@@ -93,12 +93,12 @@ krikbuzz-live/
 - [x] Implement **B1: Voice "Ask the Match"** (Web Speech API mic button + live transcript).
 - [x] Implement **B2: PWA Offline Scorecard** (`vite-plugin-pwa` manifest + Workbox static caching + `localStorage` scorecard cache with offline banner & auto `?since=<seq>` catch-up).
 - [x] Create live-deployment verification script (`backend/tests/test_live_deploy.py`) for Render (`https://krikbuzz-l9yy.onrender.com`).
-- [ ] Run `python backend/tests/test_live_deploy.py https://krikbuzz-l9yy.onrender.com` against the live Render URL & test in an Incognito Window.
+- [x] Run `python backend/tests/test_live_deploy.py https://krikbuzz-l9yy.onrender.com` against the live Render URL (50-client WSS fan-out `0.204s`, `since=0` capped at `150` balls, zero-gap reconnect replay, RBAC `403/200`).
 - [x] Finalize `README.md` and `ARCHITECTURE.md`.
 - [ ] **Submit on AccioJob portal well before 11:59 PM IST.**
 
 ### Slice 4.5 — Grounded Analyst, Themes, Multi-Language, Audio & CI (Sun Dec 27, Afternoon)
-- [x] Upgrade `ai_service.py` to active models (`openai/gpt-oss-20b` / `openai/gpt-oss-120b` + `gemini-2.5-flash` / `gemini-2.0-flash`), varied broadcast fallback templates, rich DB snapshot, Grounded Analyst prompt (`en` / `hinglish` / `hi`), and smart numeric guardrail.
+- [x] Upgrade `ai_service.py` to active models (`openai/gpt-oss-20b` / `openai/gpt-oss-120b` + `gemini-3.1-flash-lite`), varied broadcast fallback templates, rich DB snapshot, Grounded Analyst prompt (`en` / `hinglish` / `hi`), and smart numeric guardrail.
 - [x] Add `EN | Hinglish | हिंदी` selector (zero-cost client-side ball commentary localization + Ask/Voice language switching) and Play/Pause Live Commentary audio (paused by default).
 - [x] Add 3-theme CSS-variable switcher (**Stadium Afterdark**, **Broadcast Light**, **Midnight Gold**).
 - [x] Add one-tap **Share Score** card (`navigator.share` + clipboard fallback + 2s toast).

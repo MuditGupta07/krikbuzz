@@ -17,15 +17,15 @@
 - **Why:** Render's free instance provides 0.1 vCPU. Running CPU-bound `bcrypt` on the main event loop during signup/login would stall WebSocket heartbeats and ball fan-out.
 
 ### ADR-04: Per-Client Bounded WebSocket Queues + Locked Ball Publisher
-- **Decision:** Route all ball creation (simulator + `/simulate`) through one `asyncio.Lock` per match, and give each WebSocket client an `asyncio.Queue(maxsize=50)` with its own sender task.
-- **Why:** Prevents `seq` collisions between simulator and admin calls, and prevents one slow mobile connection from stalling the other 49 clients (which `asyncio.gather` would do).
+- **Decision:** Route all ball creation (simulator + `/simulate`) through one `asyncio.Lock` per match, and give each WebSocket client an `asyncio.Queue(maxsize=50)` with its own sender task. Keep runtime state (`_match_locks`, `WSHub`, `_innings_cache` keyed by `(match_id, cycle, innings)` validated by `last_seq`, `chat_rate_limiter`, `_model_cooldowns`) in-process on a single Render worker (G1 Redis deferred), run `demo` at `DEMO_BALL_INTERVAL_SECONDS = 2.5` (under 3s), cap fresh `since=0`/omitted loads (`150` REST / `100` WS), paginate WS `since > 0` in 500-ball chunks, and remove the default 150-ball cap on REST cursor replay. `_last_match_results` was removed; final-ball broadcasts pass `cycle_override=state.match_cycle`; background AI tasks are spawned inside the match lock without awaiting them.
+- **Why:** Prevents `seq` collisions between simulator and admin calls, prevents one slow mobile connection from stalling the other 49 clients (which `asyncio.gather` would do), eliminates silent 200-ball replay gaps, avoids first-load history floods, and keeps free-tier infra zero-cost while accepting documented v1 trade-offs (single-process state, numeric-only commentary guardrail, broadcast-only G2 summary, public demo admin creds, unauth `/ask`).
 
 ### ADR-05: Isolated LLM Quotas, Batched Commentary & 429 Circuit Breaker
 - **Decision:**
-  - **Commentary:** Immediately broadcast a deterministic template on every ball; buffer deliveries per match and upgrade them in-place via **1 batched `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) JSON call per over/innings**, guarded by the active-listener gate and per-ball numeric verification.
-  - **Ask & Innings Summary:** Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) primary → `gemini-3.1-flash-lite` fallback.
+  - **Commentary:** Immediately broadcast a deterministic template on every ball; buffer deliveries per match and upgrade them in-place via **1 batched `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`, `httpx.Timeout(20.0, connect=5.0)`) JSON call per over/innings**, guarded by the active-listener gate and per-ball numeric verification.
+  - **Ask & Innings Summary:** Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) primary → `gemini-3.1-flash-lite` fallback, grounded with 1st-innings + chase-target context, `_FIRST_NAMES` matching, and unmatched-subject refusal.
   - **Moderation:** Local EN/Hinglish/Devanagari filter first → Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`), fail-open on errors.
-  - **429 Circuit Breaker:** Per-model cooldown honoring `Retry-After` (or 5-minute default), logged once per window.
+  - **429 Circuit Breaker & Diagnostics:** Per-model cooldown honoring `Retry-After` (or 5-minute default), logged once per window; failure logs include `{type(exc).__name__}: {exc!r}`.
 - **Why:** Cuts per-over commentary quota usage by ~6x, prevents commentary volume from starving Ask/Moderation, guarantees zero hallucinated stats via per-ball numeric verification, and guarantees `422` abuse blocking even at zero LLM quota.
 
 ### ADR-06: Prediction Window (`nextOver`) & Bonus Prioritization
