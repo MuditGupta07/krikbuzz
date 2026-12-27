@@ -8,6 +8,7 @@ import type {
   MatchSummary,
   PredictionBucket,
   PredictionOut,
+  Scorecard,
 } from "../types";
 
 export class ApiError extends Error {
@@ -74,12 +75,23 @@ export function fetchMatches(): Promise<MatchSummary[]> {
   return request<MatchSummary[]>("/api/matches");
 }
 
+export function fetchMatch(matchId: string): Promise<MatchSummary> {
+  return request<MatchSummary>(`/api/matches/${encodeURIComponent(matchId)}`);
+}
+
+export function fetchScorecard(matchId: string): Promise<Scorecard> {
+  return request<Scorecard>(
+    `/api/matches/${encodeURIComponent(matchId)}/scorecard`
+  );
+}
+
 export async function fetchBalls(
   matchId: string,
-  since = 0
+  since = 0,
+  limit = 150
 ): Promise<BallEvent[]> {
   const data = await request<{ balls: BallEvent[] }>(
-    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`
+    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}&limit=${limit}`
   );
   return data.balls;
 }

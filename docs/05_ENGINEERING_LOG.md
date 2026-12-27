@@ -9,6 +9,7 @@
 - [x] Slice 3.5: Stadium Afterdark Redesign, Quick Reactions & 60fps Perf Guardrails
 - [x] Slice 4: Bonus (Voice Ask + B2 PWA), Live Verification Script & Submission Docs
 - [x] Slice 4.5: Grounded Analyst AI, 3 Themes, Multi-Language, Stadium Audio, Share Card & CI
+- [x] Slice 5: Production Hardening, Capped Replay, Live Crease Bar & Full Scorecard Modal
 
 ---
 
@@ -23,6 +24,9 @@
 | 2026-12-26 | `routers/chat.py`, `routers/auth.py` | Starlette deprecation warning on `HTTP_422_UNPROCESSABLE_ENTITY` | Starlette 1.11+ deprecates the old constant name | Switched to `HTTP_422_UNPROCESSABLE_CONTENT`; zero warnings on `pytest` |
 | 2026-12-26 | `config.py`, `.env.example`, `AuthModal.tsx` | Demo login hint mismatch (`FanPass123!` / `AdminPass123!` vs `Fan@1234` / `Admin@1234`) | Initial Slice 1 defaults didn't match the updated demo credential convention | Aligned defaults and added quick-fill Fan & Admin buttons in `AuthModal.tsx` (note: delete stale local `krikbuzz.db` to re-seed updated hashes) |
 | 2026-12-27 | `ai_service.py`, `moderation.py` | Retired Groq model ID (`llama-3.1-8b-instant`) | Free-tier model deprecation risk on live commentary/fallback calls | Upgraded to active `openai/gpt-oss-20b` (commentary/mod) & `openai/gpt-oss-120b` (Ask fallback) with `gemini-2.5-flash` / `gemini-2.0-flash` and varied deterministic templates |
+| 2026-12-27 | `ws.py`, `matches.py`, `useMatchStream.ts` | First-load history flood when `since=0`/omitted on large DBs | Replayed entire `balls` table from seq 1 | Capped WS `since<=0` replay to last 100 balls and REST `/balls?since=0` to latest 150 balls (ASC); frontend jumps straight to latest window |
+| 2026-12-27 | `ai_service.py`, `moderation.py` | Groq `gpt-oss` empty outputs, `"average"` blocked by `"age"`, benign names flagged (`"Shitij"`, `"lauded"`, `"MC Dhoni"`) | Hidden reasoning tokens exhausted `max_tokens`; substring keyword checks & greedy `\w*` regexes | Added `reasoning_effort="low"` + higher `max_completion_tokens` + warning logs; whole-word regexes, external-player refusal, single-player fallback; tightened moderation + spaced/Devanagari slurs |
+| 2026-12-27 | `scorecard.py`, `simulator.py`, `main.py` | Dismissed batters could face again, Innings 2 didn't stop on target chase, default `JWT_SECRET` in prod | Round-robin batter picker, no target check, no startup guard | Deterministic `CreaseState` tracking (strike swap on odd runs & over end), Innings-2 target chase result, `FullScorecard` API + Live Crease Bar + Modal, and production `JWT_SECRET` startup guard |
 
 ---
 

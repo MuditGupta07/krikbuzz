@@ -12,13 +12,57 @@ export interface AuthResponse {
   user: User;
 }
 
+export interface BatterSummary {
+  name: string;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  sr: number;
+}
+
+export interface BatterScorecard extends BatterSummary {
+  is_out: boolean;
+  is_striker: boolean;
+  is_non_striker: boolean;
+  dismissal_text: string;
+}
+
+export interface BowlerScorecard {
+  name: string;
+  overs: string;
+  runs: number;
+  wickets: number;
+  economy: number;
+  is_current?: boolean;
+}
+
 export interface Scorecard {
+  match_id?: string | null;
+  title?: string | null;
+  team_a?: string | null;
+  team_b?: string | null;
+  match_cycle?: number;
+  innings?: number;
   runs: number;
   wickets: number;
   legal_balls: number;
   overs: string;
   run_rate: number;
   nextOver: number;
+  extras?: number;
+  overs_remaining?: string;
+  balls_remaining?: number;
+  target?: number | null;
+  runs_needed?: number | null;
+  required_run_rate?: number | null;
+  match_result?: string | null;
+  striker?: BatterSummary | null;
+  non_striker?: BatterSummary | null;
+  current_bowler?: BowlerScorecard | null;
+  batters?: BatterScorecard[];
+  yet_to_bat?: string[];
+  bowlers?: BowlerScorecard[];
 }
 
 export interface MatchSummary {

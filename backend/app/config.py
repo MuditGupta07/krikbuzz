@@ -5,6 +5,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 
 
+DEFAULT_JWT_SECRET = "dev-secret-change-in-production-min-32-bytes"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(ROOT_DIR / ".env"),
@@ -13,7 +16,7 @@ class Settings(BaseSettings):
     )
 
     DATABASE_URL: str = ""
-    JWT_SECRET: str = "dev-secret-change-in-production-min-32-bytes"
+    JWT_SECRET: str = DEFAULT_JWT_SECRET
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days
 

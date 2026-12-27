@@ -15,6 +15,7 @@ interface ScoreboardProps {
   language: LanguageCode;
   commentaryPlaying: boolean;
   onToggleCommentary: () => void;
+  onOpenScorecard: () => void;
   inningsSummary: InningsSummaryEvent | null;
   onDismissSummary: () => void;
 }
@@ -79,6 +80,7 @@ export const Scoreboard = memo(function Scoreboard({
   language,
   commentaryPlaying,
   onToggleCommentary,
+  onOpenScorecard,
   inningsSummary,
   onDismissSummary,
 }: ScoreboardProps) {
@@ -244,6 +246,15 @@ export const Scoreboard = memo(function Scoreboard({
 
             <button
               type="button"
+              onClick={onOpenScorecard}
+              aria-label="Open full match scorecard"
+              className="inline-flex items-center gap-1 rounded-lg border border-kb-border bg-kb-bg-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-kb-text transition-colors hover:border-kb-secondary/60 hover:text-kb-secondary"
+            >
+              <span>Full Scorecard</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleShare()}
               aria-label="Share live score card"
               className="inline-flex items-center gap-1 rounded-lg border border-kb-border bg-kb-bg-alt px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-kb-text transition-colors hover:border-kb-accent/60 hover:text-kb-accent"
@@ -292,6 +303,61 @@ export const Scoreboard = memo(function Scoreboard({
             </div>
           </div>
         </div>
+
+        {/* Live Crease Bar */}
+        {(match?.scorecard.striker || match?.scorecard.current_bowler) && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-kb-border bg-kb-bg-alt px-2.5 py-2 text-[11px] tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+              {match.scorecard.striker && (
+                <span className="font-semibold text-kb-text">
+                  <span className="text-kb-accent">
+                    {match.scorecard.striker.name}*
+                  </span>{" "}
+                  {match.scorecard.striker.runs}{" "}
+                  <span className="text-kb-muted">
+                    ({match.scorecard.striker.balls})
+                  </span>
+                </span>
+              )}
+              {match.scorecard.non_striker && (
+                <span className="text-kb-muted">
+                  <span className="text-kb-text">
+                    {match.scorecard.non_striker.name}
+                  </span>{" "}
+                  {match.scorecard.non_striker.runs} (
+                  {match.scorecard.non_striker.balls})
+                </span>
+              )}
+              {match.scorecard.current_bowler && (
+                <span className="text-kb-muted">
+                  ·{" "}
+                  <span className="font-medium text-kb-secondary">
+                    {match.scorecard.current_bowler.name}
+                  </span>{" "}
+                  {match.scorecard.current_bowler.overs}-0-
+                  {match.scorecard.current_bowler.runs}-
+                  {match.scorecard.current_bowler.wickets}
+                </span>
+              )}
+            </div>
+
+            <span className="shrink-0 rounded-full border border-kb-border bg-kb-card px-2 py-0.5 text-[10px] font-semibold text-kb-text">
+              {innings === 2 &&
+              match.scorecard.runs_needed !== null &&
+              match.scorecard.runs_needed !== undefined &&
+              match.scorecard.runs_needed > 0
+                ? `Need ${match.scorecard.runs_needed} off ${match.scorecard.balls_remaining ?? 0}b${
+                    match.scorecard.required_run_rate !== null &&
+                    match.scorecard.required_run_rate !== undefined
+                      ? ` · RRR ${match.scorecard.required_run_rate.toFixed(2)}`
+                      : ""
+                  }`
+                : match.scorecard.match_result && innings === 2
+                ? match.scorecard.match_result
+                : `Overs left: ${match.scorecard.overs_remaining ?? "20.0"}`}
+            </span>
+          </div>
+        )}
 
         {/* Over Timeline Strip (fixed min-height for CLS = 0) */}
         <div className="mt-3 border-t border-kb-border pt-3">

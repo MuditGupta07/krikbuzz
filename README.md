@@ -32,8 +32,8 @@ The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, *
 | ID | Feature | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | **M1** | Auth & Roles (JWT + `bcrypt`) | ✅ Complete | `asyncio.to_thread` bcrypt (rounds=10); server-side `fan`/`admin` RBAC |
-| **M2** | Live Feed & Data Model | ✅ Complete | Locked `publish_ball()`, monotonic `seq`, exact overs (`legal // 6`.`legal % 6`) & CRR |
-| **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out `<1s`, per-client bounded queue (`maxsize=50`), buffer-during-replay handshake |
+| **M2** | Live Feed & Data Model | ✅ Complete | Locked `publish_ball()`, monotonic `seq`, deterministic crease tracking, Innings-2 target chase, **Live Crease Bar & Full Scorecard Modal** |
+| **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out `<1s`, capped fresh-load replay (last 100 balls on `since=0`), per-client bounded queue (`maxsize=50`), buffer-during-replay handshake |
 | **M4** | Over Predictions & Leaderboard | ✅ Complete | `0-5`, `6-10`, `11+`, `nextOver` locking, DB unique constraint, 10/3/0 auto-scoring, podium leaderboard |
 | **M5** | Moderated Fan Chat | ✅ Complete | Sliding window (`5 msgs / 10s` → `429`), English + Hinglish filter + LLM check (`422`), quick reactions |
 | **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Active Groq (`openai/gpt-oss-20b` / `120b`) + Gemini (`2.5-flash` / `2.0-flash`); rich-snapshot **Grounded Match Analyst** (`en`/`hinglish`/`hi`) + smart numeric guardrail |
@@ -53,8 +53,10 @@ The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, *
 | `GET` | `/api/health` | Public | `200 { "status": "ok" }` |
 | `POST` | `/api/auth/signup` | Public | Creates `"fan"` user, returns `{ token, user }` |
 | `POST` | `/api/auth/login` | Public | Returns `{ token, user }` |
-| `GET` | `/api/matches` | Public | Lists matches including `demo` with `scorecard` & `nextOver` |
-| `GET` | `/api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` strictly `seq > since`, ASC |
+| `GET` | `/api/matches` | Public | Lists matches including `demo` with full `scorecard` & `nextOver` |
+| `GET` | `/api/matches/:id` | Public | Single match detail with full live `scorecard` |
+| `GET` | `/api/matches/:id/scorecard` | Public | Full batting/bowling tables, `striker`, `non_striker`, `yet_to_bat`, `target`, `runs_needed`, `required_run_rate`, `match_result` |
+| `GET` | `/api/matches/:id/balls?since=<seq>&limit=150` | Public | `{ "balls": [...] }` (latest `limit` when `since=0`; strictly `seq > since` ASC otherwise) |
 | `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Zero-gap replay + live `ball`, `commentary`, `chat`, `leaderboard`, `innings_summary` |
 | `POST` | `/api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }`; rejects started/duplicate overs |
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked users with points & exact picks |

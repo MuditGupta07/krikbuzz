@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { fetchChat, fetchLeaderboard, fetchMatches } from "../api/client";
+import {
+  fetchBalls,
+  fetchChat,
+  fetchLeaderboard,
+  fetchMatches,
+} from "../api/client";
 import type {
   BallEvent,
   ChatMessage,
@@ -7,12 +12,14 @@ import type {
   InningsSummaryEvent,
   LeaderboardEntry,
   MatchSummary,
+  Scorecard,
 } from "../types";
 
 const MAX_BALLS = 120;
 const MAX_CACHED_BALLS = 30;
 const MAX_CHAT = 100;
 const MAX_BACKOFF_MS = 10_000;
+const FRESH_FETCH_GAP = 150;
 
 interface CachedScorecard {
   match: MatchSummary | null;
@@ -32,7 +39,9 @@ function readCachedScorecard(matchId: string): CachedScorecard | null {
     if (!parsed || typeof parsed !== "object") return null;
     return {
       match: parsed.match ?? null,
-      balls: Array.isArray(parsed.balls) ? parsed.balls.slice(0, MAX_CACHED_BALLS) : [],
+      balls: Array.isArray(parsed.balls)
+        ? parsed.balls.slice(0, MAX_CACHED_BALLS)
+        : [],
       savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : "",
     };
   } catch {
@@ -60,6 +69,7 @@ function writeCachedScorecard(
 
 export interface MatchStreamState {
   match: MatchSummary | null;
+  scorecard: Scorecard | null;
   balls: BallEvent[];
   leaderboard: LeaderboardEntry[];
   lastScoredInfo: { over: number; overRuns: number; actualBucket: string } | null;
@@ -140,6 +150,22 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
           if (prev && prev.last_seq > target.last_seq) return prev;
           return target;
         });
+
+        // Fast first-load / stale-cache jump: fetch only the latest ~150 balls
+        const gap = target.last_seq - lastSeqRef.current;
+        if (lastSeqRef.current === 0 || gap > FRESH_FETCH_GAP) {
+          const latestBalls = await fetchBalls(matchId, 0, FRESH_FETCH_GAP);
+          if (latestBalls.length > 0) {
+            const newestFirst = [...latestBalls].reverse().slice(0, MAX_BALLS);
+            const newestSeq = newestFirst[0].seq;
+            if (newestSeq > lastSeqRef.current) {
+              lastSeqRef.current = newestSeq;
+              setBalls(newestFirst);
+              // Re-sync WS from the latest cursor so zero live balls are flooded/missed
+              forceReconnectRef.current?.();
+            }
+          }
+        }
       }
       setLeaderboard(lb);
       setChatMessages((prev) => {
@@ -150,7 +176,6 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
         return merged.slice(-MAX_CHAT);
       });
     } catch (err) {
-      // Suppress noisy error banner if offline with cached scorecard available
       if (typeof navigator !== "undefined" && navigator.onLine) {
         setInitialError(
           err instanceof Error ? err.message : "Failed to load match data"
@@ -165,7 +190,6 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
     void reloadInitialData();
   }, [reloadInitialData]);
 
-  // Listen to browser online/offline events & catch up automatically
   useEffect(() => {
     const handleOnline = () => {
       setIsOnline(true);
@@ -198,9 +222,10 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
       }
 
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const sinceParam = lastSeqRef.current > 0 ? `&since=${lastSeqRef.current}` : "";
       const url = `${proto}//${window.location.host}/ws?matchId=${encodeURIComponent(
         matchId
-      )}&since=${lastSeqRef.current}`;
+      )}${sinceParam}`;
 
       setConnectionStatus("reconnecting");
 
@@ -231,6 +256,7 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
 
             setBalls((prev) => [ball, ...prev].slice(0, MAX_BALLS));
             setMatch((prev) => {
+              const prevSc = prev?.scorecard;
               const base: MatchSummary = prev ?? {
                 id: matchId,
                 title: "IND vs AUS — Live T20",
@@ -257,6 +283,7 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
                 last_seq: ball.seq,
                 nextOver: ball.nextOver,
                 scorecard: {
+                  ...prevSc,
                   runs: ball.total_runs,
                   wickets: ball.total_wickets,
                   legal_balls: ball.legal_balls,
@@ -264,6 +291,31 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
                   run_rate: ball.run_rate,
                   nextOver: ball.nextOver,
                 },
+              };
+            });
+            return;
+          }
+
+          if (type === "scorecard" && msg.scorecard) {
+            const sc = msg.scorecard as Scorecard;
+            setMatch((prev) => {
+              if (!prev) {
+                return {
+                  id: matchId,
+                  title: sc.title ?? "IND vs AUS — Live T20",
+                  team_a: sc.team_a ?? "IND",
+                  team_b: sc.team_b ?? "AUS",
+                  status: "live",
+                  current_cycle: sc.match_cycle ?? 1,
+                  current_innings: sc.innings ?? 1,
+                  last_seq: typeof msg.seq === "number" ? msg.seq : lastSeqRef.current,
+                  nextOver: sc.nextOver,
+                  scorecard: sc,
+                };
+              }
+              return {
+                ...prev,
+                scorecard: sc,
               };
             });
             return;
@@ -335,7 +387,11 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
         reconnectTimer = null;
       }
       attempt = 0;
-      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      if (
+        ws &&
+        (ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING)
+      ) {
         ws.close();
       } else {
         connect();
@@ -358,6 +414,7 @@ export function useMatchStream(matchId = "demo"): MatchStreamState {
 
   return {
     match,
+    scorecard: match?.scorecard ?? null,
     balls,
     leaderboard,
     lastScoredInfo,

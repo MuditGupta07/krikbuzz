@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
@@ -13,6 +14,8 @@ from app.config import get_settings
 from app.engines.scorecard import compute_next_over, compute_run_rate, format_overs
 from app.engines.ws_hub import ws_hub
 from app.models import Ball, Match
+
+logger = logging.getLogger("krikbuzz.ai")
 
 LanguageCode = Literal["en", "hinglish", "hi"]
 
@@ -62,6 +65,43 @@ _UNSUPPORTED_KEYWORDS = (
     "trivia",
 )
 
+_UNSUPPORTED_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(kw) for kw in _UNSUPPORTED_KEYWORDS) + r")\b",
+    re.IGNORECASE,
+)
+
+# Famous players NOT in default IND/AUS T20 demo roster (for explicit unknown-player refusals)
+_KNOWN_EXTERNAL_PLAYERS = (
+    "ms dhoni",
+    "m.s. dhoni",
+    "dhoni",
+    "sachin tendulkar",
+    "tendulkar",
+    "sachin",
+    "babar azam",
+    "babar",
+    "kane williamson",
+    "williamson",
+    "ben stokes",
+    "stokes",
+    "joe root",
+    "shaheen afridi",
+    "rashid khan",
+    "kagiso rabada",
+    "trent boult",
+    "AB de Villiers",
+    "chris gayle",
+    "shane warne",
+    "ricky ponting",
+    "brain lara",
+    "brian lara",
+    "sourav ganguly",
+    "rahul dravid",
+    "shubman gill",
+    "s. gill",
+    "sanjay manjrekar",
+)
+
 _REFUSAL_MESSAGES: dict[str, str] = {
     "en": (
         "I don't have that information in the current match data. "
@@ -78,6 +118,12 @@ _REFUSAL_MESSAGES: dict[str, str] = {
         "मैं केवल इस मैच के लाइव स्कोर, बल्लेबाज़ों, गेंदबाज़ों, ओवर, चौकों-छक्कों, "
         "एक्स्ट्रा और गेंद-दर-गेंद आंकड़ों का विश्लेषण कर सकता हूँ।"
     ),
+}
+
+_UNKNOWN_PLAYER_REFUSALS: dict[str, str] = {
+    "en": "That player is not in the current match.",
+    "hinglish": "Yeh player current match mein nahi khel raha hai.",
+    "hi": "वह खिलाड़ी वर्तमान मैच में नहीं है।",
 }
 
 _LANGUAGE_INSTRUCTIONS: dict[str, str] = {
@@ -106,7 +152,6 @@ def extract_numbers(text: str) -> set[Decimal]:
 def _build_allowed_numbers(source_stats: dict[str, Any]) -> set[Decimal]:
     allowed = extract_numbers(json.dumps(source_stats, default=str))
 
-    # Include safe derived numbers (boundary totals, last-3-over sums, diffs)
     if "fours" in source_stats and "sixes" in source_stats:
         fours = int(source_stats.get("fours") or 0)
         sixes = int(source_stats.get("sixes") or 0)
@@ -130,12 +175,17 @@ def _build_allowed_numbers(source_stats: dict[str, Any]) -> set[Decimal]:
     batters = source_stats.get("batters") or {}
     if isinstance(batters, dict) and len(batters) >= 2:
         sorted_bats = sorted(
-            batters.values(), key=lambda b: (b.get("runs", 0), b.get("strike_rate", 0)), reverse=True
+            batters.values(),
+            key=lambda b: (b.get("runs", 0), b.get("strike_rate", 0)),
+            reverse=True,
         )
         top_two = sorted_bats[:2]
         run_diff = abs(int(top_two[0].get("runs", 0)) - int(top_two[1].get("runs", 0)))
         sr_diff = round(
-            abs(float(top_two[0].get("strike_rate", 0.0)) - float(top_two[1].get("strike_rate", 0.0))),
+            abs(
+                float(top_two[0].get("strike_rate", 0.0))
+                - float(top_two[1].get("strike_rate", 0.0))
+            ),
             2,
         )
         allowed.add(Decimal(str(run_diff)).normalize())
@@ -229,25 +279,35 @@ def build_deterministic_commentary(ball: dict[str, Any]) -> str:
 async def _call_groq_text(
     prompt: str,
     timeout: float,
-    max_tokens: int = 160,
+    max_completion_tokens: int = 300,
     model: str = GROQ_COMMENTARY_MODEL,
 ) -> str | None:
     settings = get_settings()
     if not settings.GROQ_API_KEY:
         return None
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.25,
+        "max_completion_tokens": max_completion_tokens,
+    }
+    if model.startswith("openai/gpt-oss"):
+        payload["reasoning_effort"] = "low"
+
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.25,
-                    "max_tokens": max_tokens,
-                },
+                json=payload,
             )
             if resp.status_code != 200:
+                logger.warning(
+                    "Groq (%s) returned HTTP %s: %s",
+                    model,
+                    resp.status_code,
+                    resp.text[:240],
+                )
                 return None
             data = resp.json()
             text = (
@@ -256,15 +316,18 @@ async def _call_groq_text(
                 .get("content", "")
                 .strip()
             )
+            if not text:
+                logger.warning("Groq (%s) returned empty content", model)
             return text or None
-    except Exception:
+    except Exception as exc:
+        logger.warning("Groq (%s) request failed: %s", model, exc)
         return None
 
 
 async def _call_gemini_text(
     prompt: str,
     timeout: float,
-    max_tokens: int = 240,
+    max_tokens: int = 300,
     system_instruction: str | None = None,
 ) -> str | None:
     settings = get_settings()
@@ -286,6 +349,12 @@ async def _call_gemini_text(
                 )
                 resp = await client.post(url, json=body)
                 if resp.status_code != 200:
+                    logger.warning(
+                        "Gemini (%s) returned HTTP %s: %s",
+                        model,
+                        resp.status_code,
+                        resp.text[:240],
+                    )
                     continue
                 data = resp.json()
                 text = (
@@ -297,7 +366,8 @@ async def _call_gemini_text(
                 )
                 if text:
                     return text
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gemini request failed: %s", exc)
         return None
     return None
 
@@ -339,10 +409,13 @@ async def generate_and_broadcast_commentary(
             f"{json.dumps(slim_ball)}"
         )
         candidate = await _call_groq_text(
-            prompt, timeout=2.0, max_tokens=80, model=GROQ_COMMENTARY_MODEL
+            prompt,
+            timeout=2.5,
+            max_completion_tokens=300,
+            model=GROQ_COMMENTARY_MODEL,
         )
         if candidate is None:
-            candidate = await _call_gemini_text(prompt, timeout=2.0, max_tokens=80)
+            candidate = await _call_gemini_text(prompt, timeout=2.0, max_tokens=120)
         if candidate and verify_numbers_grounded(candidate, slim_ball):
             commentary = candidate.replace("\n", " ").strip()
 
@@ -620,14 +693,99 @@ async def compute_match_stats(db: AsyncSession, match_id: str) -> dict[str, Any]
 
 
 def _is_clearly_out_of_scope(question: str) -> bool:
-    q = (question or "").strip().lower()
+    q = (question or "").strip()
     if not q:
         return True
-    return any(kw in q for kw in _UNSUPPORTED_KEYWORDS)
+    return bool(_UNSUPPORTED_RE.search(q))
+
+
+def _match_player_in_roster(
+    question_lower: str, names: list[str]
+) -> str | None:
+    for name in names:
+        n_low = name.lower()
+        if re.search(r"\b" + re.escape(n_low) + r"\b", question_lower):
+            return name
+        parts = [p.strip(".") for p in n_low.split() if len(p.strip(".")) >= 3]
+        for surname in parts:
+            if re.search(r"\b" + re.escape(surname) + r"\b", question_lower):
+                return name
+    return None
+
+
+def _mentions_external_player(question_lower: str, stats: dict[str, Any]) -> bool:
+    active_names = {
+        n.lower()
+        for n in (
+            list((stats.get("batters") or {}).keys())
+            + list((stats.get("bowlers") or {}).keys())
+        )
+    }
+    for ext in _KNOWN_EXTERNAL_PLAYERS:
+        ext_low = ext.lower()
+        if re.search(r"\b" + re.escape(ext_low) + r"\b", question_lower):
+            # Allow if somehow played in this match (e.g. custom admin /simulate)
+            surname = ext_low.split()[-1].strip(".")
+            if any(surname in an for an in active_names):
+                continue
+            return True
+    return False
 
 
 def _format_refusal(language: LanguageCode) -> str:
     return _REFUSAL_MESSAGES.get(language, _REFUSAL_MESSAGES["en"])
+
+
+def _format_unknown_player(language: LanguageCode) -> str:
+    return _UNKNOWN_PLAYER_REFUSALS.get(language, _UNKNOWN_PLAYER_REFUSALS["en"])
+
+
+def _answer_single_batter(
+    name: str, b: dict[str, Any], q: str, language: LanguageCode
+) -> str:
+    if any(k in q for k in ("six", "6s")):
+        if language == "hi":
+            return f"{name} ने अब तक {b['sixes']} छक्के लगाए हैं ({b['runs']} रन, {b['balls']} गेंद)।"
+        if language == "hinglish":
+            return f"{name} ne ab tak {b['sixes']} sixes maare hain ({b['runs']} runs off {b['balls']} balls)."
+        return f"{name} has hit {b['sixes']} six(es) so far ({b['runs']} runs off {b['balls']} balls)."
+    if any(k in q for k in ("four", "4s")):
+        if language == "hi":
+            return f"{name} ने अब तक {b['fours']} चौके लगाए हैं ({b['runs']} रन, {b['balls']} गेंद)।"
+        if language == "hinglish":
+            return f"{name} ne ab tak {b['fours']} fours maare hain ({b['runs']} runs off {b['balls']} balls)."
+        return f"{name} has hit {b['fours']} four(s) so far ({b['runs']} runs off {b['balls']} balls)."
+    if language == "hi":
+        return (
+            f"{name}: {b['runs']} रन ({b['balls']} गेंद, {b['fours']} चौके, {b['sixes']} छक्के, "
+            f"SR {b['strike_rate']}, {b['dismissal']})।"
+        )
+    if language == "hinglish":
+        return (
+            f"{name}: {b['runs']} runs ({b['balls']} balls, {b['fours']} fours, {b['sixes']} sixes, "
+            f"SR {b['strike_rate']}, {b['dismissal']})."
+        )
+    return (
+        f"{name} has scored {b['runs']} runs off {b['balls']} balls "
+        f"({b['fours']} fours, {b['sixes']} sixes, SR {b['strike_rate']}, {b['dismissal']})."
+    )
+
+
+def _answer_single_bowler(
+    name: str, bw: dict[str, Any], q: str, language: LanguageCode
+) -> str:
+    if "economy" in q:
+        return f"{name}'s economy rate is {bw['economy']} ({bw['runs_conceded']} runs in {bw['overs']} overs, {bw['wickets']} wicket(s))."
+    if "wicket" in q:
+        return f"{name} has taken {bw['wickets']} wicket(s) for {bw['runs_conceded']} runs in {bw['overs']} overs."
+    if language == "hi":
+        return f"{name}: {bw['overs']} ओवर, {bw['runs_conceded']} रन, {bw['wickets']} विकेट (इकोनॉमी {bw['economy']})।"
+    if language == "hinglish":
+        return f"{name}: {bw['overs']} overs, {bw['runs_conceded']} runs, {bw['wickets']} wickets (economy {bw['economy']})."
+    return (
+        f"{name} has bowled {bw['overs']} overs, conceding {bw['runs_conceded']} runs "
+        f"for {bw['wickets']} wicket(s) (economy {bw['economy']})."
+    )
 
 
 def build_deterministic_analyst_answer(
@@ -637,12 +795,59 @@ def build_deterministic_analyst_answer(
     if _is_clearly_out_of_scope(q):
         return _format_refusal(language)
 
+    if _mentions_external_player(q, stats):
+        return _format_unknown_player(language)
+
     if stats.get("total_deliveries", 0) == 0:
         if language == "hi":
             return "अभी इस पारी में कोई गेंद नहीं फेंकी गई है। स्कोर 0/0 (0.0 ओवर) है।"
         if language == "hinglish":
             return "Abhi is innings mein koi ball nahi hui hai. Score 0/0 (0.0 overs) hai."
         return "No deliveries have been bowled yet in the current innings. Score is 0/0 (0.0 overs)."
+
+    # Compare top 2 batters / strike rate comparison
+    if "compare" in q or ("strike rate" in q and ("top" in q or "2" in q or "two" in q)):
+        batters = stats.get("batters") or {}
+        ranked = sorted(
+            batters.items(),
+            key=lambda kv: (kv[1]["runs"], kv[1]["strike_rate"]),
+            reverse=True,
+        )
+        if len(ranked) >= 2:
+            (n1, b1), (n2, b2) = ranked[0], ranked[1]
+            if language == "hi":
+                return (
+                    f"{n1} ने {b1['runs']} रन ({b1['balls']} गेंद, SR {b1['strike_rate']}) बनाए हैं, "
+                    f"जबकि {n2} ने {b2['runs']} रन ({b2['balls']} गेंद, SR {b2['strike_rate']}) बनाए हैं।"
+                )
+            if language == "hinglish":
+                return (
+                    f"{n1} ne {b1['runs']} runs ({b1['balls']} balls, SR {b1['strike_rate']}) banaye hain, "
+                    f"jabki {n2} ne {b2['runs']} runs ({b2['balls']} balls, SR {b2['strike_rate']}) banaye hain."
+                )
+            return (
+                f"{n1} leads with {b1['runs']} off {b1['balls']} balls (SR {b1['strike_rate']}), "
+                f"compared to {n2} with {b2['runs']} off {b2['balls']} balls (SR {b2['strike_rate']})."
+            )
+
+    # Single-player stat queries (before team-wide totals!)
+    batters = stats.get("batters") or {}
+    bowlers = stats.get("bowlers") or {}
+    matched_batter = _match_player_in_roster(q, list(batters.keys()))
+    if matched_batter and matched_batter in batters:
+        return _answer_single_batter(matched_batter, batters[matched_batter], q, language)
+    matched_bowler = _match_player_in_roster(q, list(bowlers.keys()))
+    if matched_bowler and matched_bowler in bowlers:
+        return _answer_single_bowler(matched_bowler, bowlers[matched_bowler], q, language)
+
+    # Average / scoring rate per over or per wicket
+    if "average" in q:
+        wkts = stats["wickets"]
+        avg_per_wkt = round(stats["runs"] / wkts, 2) if wkts > 0 else stats["runs"]
+        return (
+            f"The team average is {avg_per_wkt} runs per wicket "
+            f"(score {stats['runs']}/{wkts}, run rate {stats['run_rate']} per over)."
+        )
 
     # Expensive over
     if any(k in q for k in ("expensive", "costliest", "most runs in an over", "biggest over")):
@@ -663,29 +868,6 @@ def build_deterministic_analyst_answer(
             f"Over {exp['display_over']} has been the most expensive so far, "
             f"conceding {exp['runs']} runs with {exp['wickets']} wicket(s)."
         )
-
-    # Compare top 2 batters / strike rate comparison
-    if "compare" in q or ("strike rate" in q and ("top" in q or "2" in q or "two" in q)):
-        batters = stats.get("batters") or {}
-        ranked = sorted(
-            batters.items(), key=lambda kv: (kv[1]["runs"], kv[1]["strike_rate"]), reverse=True
-        )
-        if len(ranked) >= 2:
-            (n1, b1), (n2, b2) = ranked[0], ranked[1]
-            if language == "hi":
-                return (
-                    f"{n1} ने {b1['runs']} रन ({b1['balls']} गेंद, SR {b1['strike_rate']}) बनाए हैं, "
-                    f"जबकि {n2} ने {b2['runs']} रन ({b2['balls']} गेंद, SR {b2['strike_rate']}) बनाए हैं।"
-                )
-            if language == "hinglish":
-                return (
-                    f"{n1} ne {b1['runs']} runs ({b1['balls']} balls, SR {b1['strike_rate']}) banaye hain, "
-                    f"jabki {n2} ne {b2['runs']} runs ({b2['balls']} balls, SR {b2['strike_rate']}) banaye hain."
-                )
-            return (
-                f"{n1} leads with {b1['runs']} off {b1['balls']} balls (SR {b1['strike_rate']}), "
-                f"compared to {n2} with {b2['runs']} off {b2['balls']} balls (SR {b2['strike_rate']})."
-            )
 
     # Boundaries in last 3 overs / total boundaries
     if any(k in q for k in ("boundar", "four", "six", "4s", "6s")):
@@ -818,7 +1000,6 @@ def build_deterministic_analyst_answer(
             f"(run rate {stats['run_rate']}, extras {stats['extras']})."
         )
 
-    # Default refusal for unrelated questions that didn't match cricket stats
     return _format_refusal(language)
 
 
@@ -830,11 +1011,18 @@ async def answer_match_question(
 ) -> dict[str, Any]:
     lang: LanguageCode = language if language in ("en", "hinglish", "hi") else "en"
     stats = await compute_match_stats(db, match_id)
+    q_low = (question or "").strip().lower()
 
-    # Immediate zero-cost refusal for clearly out-of-scope questions
     if _is_clearly_out_of_scope(question):
         return {
             "answer": _format_refusal(lang),
+            "grounded": True,
+            "language": lang,
+        }
+
+    if _mentions_external_player(q_low, stats):
+        return {
+            "answer": _format_unknown_player(lang),
             "grounded": True,
             "language": lang,
         }
@@ -852,8 +1040,10 @@ async def answer_match_question(
         "You are Krikbuzz Live's Grounded Match Analyst. "
         "Answer ONLY using the provided JSON match snapshot. "
         "You may answer comparative, tactical, and analytical questions (such as most expensive over, "
-        "strike rate comparisons, boundaries in recent overs, fall of wickets) strictly from the data. "
+        "strike rate comparisons, boundaries in recent overs, fall of wickets, averages, single-player stats) "
+        "strictly from the data. "
         "Do NOT use outside knowledge, player biographies, weather, past tournaments, or trivia. "
+        "If the user asks about a player not present in the match snapshot, say that player is not in the current match. "
         "If the question cannot be answered from the match snapshot, clearly refuse and state that "
         "the current match data does not contain that information. "
         "Never invent numbers. Reply in 2 to 4 sharp sentences. "
@@ -868,14 +1058,14 @@ async def answer_match_question(
     candidate = await _call_gemini_text(
         prompt,
         timeout=5.5,
-        max_tokens=260,
+        max_tokens=360,
         system_instruction=system_instruction,
     )
     if candidate is None:
         candidate = await _call_groq_text(
             f"{system_instruction}\n\n{prompt}",
-            timeout=2.5,
-            max_tokens=260,
+            timeout=3.0,
+            max_completion_tokens=600,
             model=GROQ_ANALYST_MODEL,
         )
 
@@ -946,10 +1136,13 @@ async def generate_and_broadcast_innings_summary(
             f"{json.dumps(stats)}"
         )
         candidate = await _call_groq_text(
-            prompt, timeout=3.0, max_tokens=180, model=GROQ_COMMENTARY_MODEL
+            prompt,
+            timeout=3.0,
+            max_completion_tokens=600,
+            model=GROQ_COMMENTARY_MODEL,
         )
         if candidate is None:
-            candidate = await _call_gemini_text(prompt, timeout=4.0, max_tokens=180)
+            candidate = await _call_gemini_text(prompt, timeout=4.0, max_tokens=240)
         if candidate and verify_numbers_grounded(candidate, stats):
             lines = [
                 ln.lstrip("-•*0123456789. ").strip()

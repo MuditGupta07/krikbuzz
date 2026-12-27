@@ -1,12 +1,15 @@
 import asyncio
+import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import db as db_mod
 from app.auth import seed_initial_data
-from app.db import async_session_factory, init_db
+from app.config import DEFAULT_JWT_SECRET, get_settings
 from app.engines.simulator import (
     drain_background_tasks,
     run_demo_simulator,
@@ -14,13 +17,30 @@ from app.engines.simulator import (
 )
 from app.routers import ask, auth, chat, matches, predictions, ws
 
+logger = logging.getLogger("krikbuzz.main")
+
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+
+
+def verify_production_jwt_secret() -> None:
+    is_prod = (
+        os.getenv("RENDER", "").strip().lower() == "true"
+        or os.getenv("ENV", "").strip().lower() == "production"
+    )
+    if is_prod and get_settings().JWT_SECRET == DEFAULT_JWT_SECRET:
+        msg = (
+            "CRITICAL: Refusing to start in production with the default JWT_SECRET. "
+            "Set a strong random JWT_SECRET environment variable."
+        )
+        logger.critical(msg)
+        raise RuntimeError(msg)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await init_db()
-    async with async_session_factory() as db:
+    verify_production_jwt_secret()
+    await db_mod.init_db()
+    async with db_mod.async_session_factory() as db:
         await seed_initial_data(db)
     await warm_ring_buffer("demo")
 

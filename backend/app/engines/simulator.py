@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import random
 from collections import defaultdict
 from sqlalchemy import delete, func, select
@@ -12,9 +13,11 @@ from app.engines.ai_service import (
 )
 from app.engines.predictions import get_leaderboard, score_completed_over
 from app.engines.scorecard import (
+    MAX_LEGAL_BALLS,
     DeliveryInput,
     InningsState,
     apply_delivery,
+    compute_crease_state,
     compute_next_over,
     compute_run_rate,
     format_overs,
@@ -22,8 +25,11 @@ from app.engines.scorecard import (
 from app.engines.ws_hub import ws_hub
 from app.models import Ball, Match
 
+logger = logging.getLogger("krikbuzz.simulator")
+
 _match_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 _background_tasks: set[asyncio.Task] = set()
+_last_match_results: dict[str, str] = {}
 
 
 def _track_task(coro) -> asyncio.Task:
@@ -42,12 +48,49 @@ async def drain_background_tasks() -> None:
     await asyncio.gather(*pending, return_exceptions=True)
     _background_tasks.clear()
 
-BATTERS_IND = ["R. Sharma", "Y. Jaiswal", "V. Kohli", "S. Yadav", "H. Pandya", "R. Jadeja"]
+
+LINEUP_IND = [
+    "R. Sharma",
+    "Y. Jaiswal",
+    "V. Kohli",
+    "S. Yadav",
+    "R. Pant",
+    "H. Pandya",
+    "R. Jadeja",
+    "A. Patel",
+    "J. Bumrah",
+    "A. Singh",
+    "M. Siraj",
+]
+LINEUP_AUS = [
+    "T. Head",
+    "M. Marsh",
+    "S. Smith",
+    "G. Maxwell",
+    "M. Stoinis",
+    "T. David",
+    "M. Wade",
+    "P. Cummins",
+    "M. Starc",
+    "A. Zampa",
+    "J. Hazlewood",
+]
 BOWLERS_AUS = ["M. Starc", "P. Cummins", "J. Hazlewood", "A. Zampa", "G. Maxwell"]
-BATTERS_AUS = ["T. Head", "M. Marsh", "S. Smith", "G. Maxwell", "M. Stoinis", "T. David"]
 BOWLERS_IND = ["J. Bumrah", "M. Siraj", "A. Singh", "K. Yadav", "A. Patel"]
 
+# Backwards-compatible aliases
+BATTERS_IND = LINEUP_IND[:6]
+BATTERS_AUS = LINEUP_AUS[:6]
+
 MAX_DEMO_BALLS = 20_000
+
+
+def get_lineup_for_innings(innings: int) -> list[str]:
+    return LINEUP_IND if innings == 1 else LINEUP_AUS
+
+
+def get_bowlers_for_innings(innings: int) -> list[str]:
+    return BOWLERS_AUS if innings == 1 else BOWLERS_IND
 
 
 def get_match_lock(match_id: str) -> asyncio.Lock:
@@ -83,11 +126,12 @@ def ball_to_dict(ball: Ball) -> dict:
     }
 
 
-def _generate_random_delivery(innings: int, legal_balls: int) -> DeliveryInput:
-    batters = BATTERS_IND if innings == 1 else BATTERS_AUS
-    bowlers = BOWLERS_AUS if innings == 1 else BOWLERS_IND
-    batter = batters[(legal_balls // 3) % len(batters)]
+def _generate_random_delivery(
+    innings: int, legal_balls: int, striker: str
+) -> DeliveryInput:
+    bowlers = get_bowlers_for_innings(innings)
     bowler = bowlers[(legal_balls // 6) % len(bowlers)]
+    batter = striker or get_lineup_for_innings(innings)[0]
 
     roll = random.random()
     if roll < 0.30:
@@ -117,6 +161,225 @@ def _generate_random_delivery(innings: int, legal_balls: int) -> DeliveryInput:
     )
 
 
+async def _get_innings_one_total(
+    db: AsyncSession, match_id: str, match_cycle: int
+) -> int | None:
+    res = await db.execute(
+        select(Ball.total_runs)
+        .where(
+            Ball.match_id == match_id,
+            Ball.match_cycle == match_cycle,
+            Ball.innings == 1,
+        )
+        .order_by(Ball.seq.desc())
+        .limit(1)
+    )
+    val = res.scalar_one_or_none()
+    return int(val) if val is not None else None
+
+
+async def build_full_scorecard(
+    db: AsyncSession, match: Match, innings_override: int | None = None
+) -> dict:
+    innings = innings_override if innings_override is not None else match.current_innings
+    cycle = match.current_cycle
+
+    res = await db.execute(
+        select(Ball)
+        .where(
+            Ball.match_id == match.id,
+            Ball.match_cycle == cycle,
+            Ball.innings == innings,
+        )
+        .order_by(Ball.seq.asc())
+    )
+    balls = list(res.scalars().all())
+    lineup = get_lineup_for_innings(innings)
+    crease = compute_crease_state(balls, lineup)
+
+    runs = balls[-1].total_runs if balls else 0
+    wickets = balls[-1].total_wickets if balls else 0
+    legal_balls = balls[-1].legal_balls if balls else 0
+    extras_total = sum(b.extras for b in balls)
+
+    bat_map: dict[str, dict] = {}
+    bat_order: list[str] = []
+    bowl_map: dict[str, dict] = {}
+    bowl_order: list[str] = []
+
+    def _ensure_batter(name: str) -> dict:
+        if name not in bat_map:
+            bat_map[name] = {
+                "name": name,
+                "runs": 0,
+                "balls": 0,
+                "fours": 0,
+                "sixes": 0,
+                "sr": 0.0,
+                "is_out": False,
+                "is_striker": False,
+                "is_non_striker": False,
+                "dismissal_text": "not out",
+            }
+            bat_order.append(name)
+        return bat_map[name]
+
+    def _ensure_bowler(name: str) -> dict:
+        if name not in bowl_map:
+            bowl_map[name] = {
+                "name": name,
+                "legal_balls": 0,
+                "overs": "0.0",
+                "runs": 0,
+                "wickets": 0,
+                "economy": 0.0,
+                "is_current": False,
+            }
+            bowl_order.append(name)
+        return bowl_map[name]
+
+    for b in balls:
+        bs = _ensure_batter(b.batter)
+        bs["runs"] += b.runs_off_bat
+        if b.extra_type != "wide":
+            bs["balls"] += 1
+        if b.runs_off_bat == 4:
+            bs["fours"] += 1
+        elif b.runs_off_bat == 6:
+            bs["sixes"] += 1
+        if b.is_wicket:
+            bs["is_out"] = True
+            bs["dismissal_text"] = f"{b.wicket_type or 'out'} b {b.bowler}"
+
+        bw = _ensure_bowler(b.bowler)
+        conceded = b.runs_off_bat + (
+            b.extras if b.extra_type not in ("bye", "legbye") else 0
+        )
+        bw["runs"] += conceded
+        if b.is_legal:
+            bw["legal_balls"] += 1
+        if b.is_wicket:
+            bw["wickets"] += 1
+
+    # Ensure active crease batters appear even before facing their first ball
+    if crease.striker:
+        _ensure_batter(crease.striker)
+    if crease.non_striker:
+        _ensure_batter(crease.non_striker)
+
+    batters_list: list[dict] = []
+    striker_summary: dict | None = None
+    non_striker_summary: dict | None = None
+    for name in bat_order:
+        bs = bat_map[name]
+        bs["sr"] = round((bs["runs"] * 100) / bs["balls"], 2) if bs["balls"] else 0.0
+        bs["is_striker"] = bool(crease.striker and name == crease.striker and not bs["is_out"])
+        bs["is_non_striker"] = bool(
+            crease.non_striker and name == crease.non_striker and not bs["is_out"]
+        )
+        if bs["is_striker"]:
+            bs["dismissal_text"] = "batting"
+            striker_summary = {
+                "name": bs["name"],
+                "runs": bs["runs"],
+                "balls": bs["balls"],
+                "fours": bs["fours"],
+                "sixes": bs["sixes"],
+                "sr": bs["sr"],
+            }
+        elif bs["is_non_striker"]:
+            bs["dismissal_text"] = "not out"
+            non_striker_summary = {
+                "name": bs["name"],
+                "runs": bs["runs"],
+                "balls": bs["balls"],
+                "fours": bs["fours"],
+                "sixes": bs["sixes"],
+                "sr": bs["sr"],
+            }
+        batters_list.append(bs)
+
+    current_bowler_name = balls[-1].bowler if balls else get_bowlers_for_innings(innings)[0]
+    bowlers_list: list[dict] = []
+    current_bowler_summary: dict | None = None
+    for name in bowl_order:
+        bw = bowl_map[name]
+        bw["overs"] = format_overs(bw["legal_balls"])
+        bw["economy"] = compute_run_rate(bw["runs"], bw["legal_balls"])
+        bw["is_current"] = name == current_bowler_name
+        clean = {
+            "name": bw["name"],
+            "overs": bw["overs"],
+            "runs": bw["runs"],
+            "wickets": bw["wickets"],
+            "economy": bw["economy"],
+            "is_current": bw["is_current"],
+        }
+        bowlers_list.append(clean)
+        if clean["is_current"]:
+            current_bowler_summary = clean
+
+    if current_bowler_summary is None:
+        current_bowler_summary = {
+            "name": current_bowler_name,
+            "overs": "0.0",
+            "runs": 0,
+            "wickets": 0,
+            "economy": 0.0,
+            "is_current": True,
+        }
+
+    balls_remaining = max(0, MAX_LEGAL_BALLS - legal_balls)
+    overs_remaining = format_overs(balls_remaining)
+
+    target: int | None = None
+    runs_needed: int | None = None
+    required_run_rate: float | None = None
+    match_result: str | None = _last_match_results.get(match.id)
+
+    if innings == 2:
+        inn1_total = await _get_innings_one_total(db, match.id, cycle)
+        if inn1_total is not None:
+            target = inn1_total + 1
+            runs_needed = max(0, target - runs)
+            if balls_remaining > 0 and runs_needed > 0:
+                required_run_rate = round((runs_needed * 6) / balls_remaining, 2)
+            elif runs_needed == 0:
+                match_result = f"{match.team_b} won by {10 - wickets} wickets"
+
+    yet_to_bat = [
+        name for name in lineup if name not in bat_map
+    ]
+
+    return {
+        "match_id": match.id,
+        "title": match.title,
+        "team_a": match.team_a,
+        "team_b": match.team_b,
+        "match_cycle": cycle,
+        "innings": innings,
+        "runs": runs,
+        "wickets": wickets,
+        "legal_balls": legal_balls,
+        "overs": format_overs(legal_balls),
+        "run_rate": compute_run_rate(runs, legal_balls),
+        "nextOver": compute_next_over(legal_balls),
+        "extras": extras_total,
+        "overs_remaining": overs_remaining,
+        "balls_remaining": balls_remaining,
+        "target": target,
+        "runs_needed": runs_needed,
+        "required_run_rate": required_run_rate,
+        "match_result": match_result,
+        "striker": striker_summary,
+        "non_striker": non_striker_summary,
+        "current_bowler": current_bowler_summary,
+        "batters": batters_list,
+        "yet_to_bat": yet_to_bat,
+        "bowlers": bowlers_list,
+    }
+
+
 async def _prune_old_demo_cycles(db: AsyncSession, match_id: str, current_cycle: int) -> None:
     if match_id != "demo" or current_cycle <= 2:
         return
@@ -127,7 +390,6 @@ async def _prune_old_demo_cycles(db: AsyncSession, match_id: str, current_cycle:
     if total <= MAX_DEMO_BALLS:
         return
 
-    # Delete only whole completed older cycles, keeping at least the current & previous cycle
     oldest_res = await db.execute(
         select(func.min(Ball.match_cycle)).where(Ball.match_id == match_id)
     )
@@ -149,11 +411,13 @@ async def publish_ball(
 ) -> dict:
     """
     Single locked ball publisher for both simulator and admin /simulate.
-    Guarantees strictly monotonic seq per match with zero collisions.
+    Guarantees strictly monotonic seq per match, accurate crease tracking,
+    and Innings 2 target chase termination.
     """
     factory = session_factory or db_mod.async_session_factory
     lock = get_match_lock(match_id)
     leaderboard_payload: dict | None = None
+    scorecard_payload: dict | None = None
     completed_innings_info: tuple[int, int] | None = None
 
     async with lock:
@@ -163,17 +427,23 @@ async def publish_ball(
             if match is None:
                 raise ValueError(f"Match '{match_id}' not found")
 
-            last_ball_res = await db.execute(
+            innings_balls_res = await db.execute(
                 select(Ball)
                 .where(
                     Ball.match_id == match_id,
                     Ball.match_cycle == match.current_cycle,
                     Ball.innings == match.current_innings,
                 )
-                .order_by(Ball.seq.desc())
-                .limit(1)
+                .order_by(Ball.seq.asc())
             )
-            last_ball = last_ball_res.scalar_one_or_none()
+            innings_balls = list(innings_balls_res.scalars().all())
+            last_ball = innings_balls[-1] if innings_balls else None
+
+            target_inn1: int | None = None
+            if match.current_innings == 2:
+                target_inn1 = await _get_innings_one_total(
+                    db, match_id, match.current_cycle
+                )
 
             if last_ball is not None:
                 state = InningsState(
@@ -182,6 +452,7 @@ async def publish_ball(
                     runs=last_ball.total_runs,
                     wickets=last_ball.total_wickets,
                     legal_balls=last_ball.legal_balls,
+                    target=target_inn1,
                 )
             else:
                 state = InningsState(
@@ -190,10 +461,14 @@ async def publish_ball(
                     runs=0,
                     wickets=0,
                     legal_balls=0,
+                    target=target_inn1,
                 )
 
+            crease = compute_crease_state(
+                innings_balls, get_lineup_for_innings(state.innings)
+            )
             delivery = ball_input or _generate_random_delivery(
-                state.innings, state.legal_balls
+                state.innings, state.legal_balls, crease.striker
             )
             result = apply_delivery(state, delivery)
 
@@ -221,6 +496,23 @@ async def publish_ball(
             db.add(ball)
             await db.flush()
 
+            # Compute match result cleanly when Innings 2 concludes
+            match_result: str | None = None
+            if result.innings_completed and state.innings == 2:
+                if target_inn1 is not None:
+                    if result.total_runs > target_inn1:
+                        wkts_left = max(0, 10 - result.total_wickets)
+                        match_result = f"{match.team_b} won by {wkts_left} wickets"
+                    elif result.total_runs < target_inn1:
+                        runs_margin = target_inn1 - result.total_runs
+                        match_result = f"{match.team_a} won by {runs_margin} runs"
+                    else:
+                        match_result = "Match tied"
+                    _last_match_results[match_id] = match_result
+            elif state.innings == 1 and len(innings_balls) == 0:
+                # Fresh cycle started; clear stale prior result only after first ball? Keep latest result visible!
+                pass
+
             match.last_seq = next_seq
             match.current_cycle = result.next_state.match_cycle
             match.current_innings = result.next_state.innings
@@ -243,6 +535,23 @@ async def publish_ball(
             await db.refresh(ball)
 
             payload = ball_to_dict(ball)
+            if match_result:
+                payload["match_result"] = match_result
+
+            # Build updated full scorecard for live crease broadcast
+            full_sc = await build_full_scorecard(
+                db,
+                match,
+                innings_override=state.innings if result.innings_completed else None,
+            )
+            if match_result:
+                full_sc["match_result"] = match_result
+            scorecard_payload = {
+                "type": "scorecard",
+                "match_id": match_id,
+                "seq": next_seq,
+                "scorecard": full_sc,
+            }
 
             if over_scored:
                 leaderboard = await get_leaderboard(db, match_id)
@@ -262,11 +571,11 @@ async def publish_ball(
 
         ws_hub.append_ball(match_id, payload)
         ws_hub.broadcast(match_id, payload)
-
+        if scorecard_payload is not None:
+            ws_hub.broadcast(match_id, scorecard_payload)
         if leaderboard_payload is not None:
             ws_hub.broadcast(match_id, leaderboard_payload)
 
-        # Non-blocking async commentary & innings summary after ball broadcast
         _track_task(
             generate_and_broadcast_commentary(
                 payload,
@@ -310,7 +619,6 @@ async def run_demo_simulator(stop_event: asyncio.Event | None = None) -> None:
             await publish_ball("demo")
         except asyncio.CancelledError:
             raise
-        except Exception:
-            # Keep background loop resilient across transient DB hiccups
-            pass
+        except Exception as exc:
+            logger.warning("Demo simulator tick failed: %s", exc)
         await asyncio.sleep(interval)

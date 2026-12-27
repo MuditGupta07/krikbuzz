@@ -26,13 +26,57 @@ class AuthResponse(BaseModel):
     user: UserOut
 
 
+class BatterSummaryOut(BaseModel):
+    name: str
+    runs: int
+    balls: int
+    fours: int
+    sixes: int
+    sr: float
+
+
+class BatterScorecardOut(BatterSummaryOut):
+    is_out: bool
+    is_striker: bool
+    is_non_striker: bool
+    dismissal_text: str
+
+
+class BowlerScorecardOut(BaseModel):
+    name: str
+    overs: str
+    runs: int
+    wickets: int
+    economy: float
+    is_current: bool = False
+
+
 class ScorecardOut(BaseModel):
+    match_id: str | None = None
+    title: str | None = None
+    team_a: str | None = None
+    team_b: str | None = None
+    match_cycle: int = 1
+    innings: int = 1
     runs: int
     wickets: int
     legal_balls: int
     overs: str
     run_rate: float
     nextOver: int
+    extras: int = 0
+    overs_remaining: str = "20.0"
+    balls_remaining: int = 120
+    target: int | None = None
+    runs_needed: int | None = None
+    required_run_rate: float | None = None
+    match_result: str | None = None
+    striker: BatterSummaryOut | None = None
+    non_striker: BatterSummaryOut | None = None
+    current_bowler: BowlerScorecardOut | None = None
+    batters: list[BatterScorecardOut] = Field(default_factory=list)
+    yet_to_bat: list[str] = Field(default_factory=list)
+    bowlers: list[BowlerScorecardOut] = Field(default_factory=list)
 
 
 class MatchOut(BaseModel):

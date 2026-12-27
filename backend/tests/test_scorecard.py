@@ -82,7 +82,7 @@ def test_20_over_innings_transition():
     assert res.legal_balls == 120
     assert res.innings_completed is True
     assert res.next_state == InningsState(
-        match_cycle=1, innings=2, runs=0, wickets=0, legal_balls=0
+        match_cycle=1, innings=2, runs=0, wickets=0, legal_balls=0, target=186
     )
 
 

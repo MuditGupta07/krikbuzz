@@ -8,6 +8,7 @@ import { Header } from "./components/Header";
 import { Leaderboard } from "./components/Leaderboard";
 import { PredictionsPanel } from "./components/PredictionsPanel";
 import { Scoreboard } from "./components/Scoreboard";
+import { ScorecardModal } from "./components/ScorecardModal";
 import { useAuth } from "./hooks/useAuth";
 import { useMatchStream } from "./hooks/useMatchStream";
 import { usePreferences } from "./hooks/usePreferences";
@@ -77,6 +78,7 @@ export default function App() {
   const prefs = usePreferences();
 
   const [authOpen, setAuthOpen] = useState(false);
+  const [scorecardOpen, setScorecardOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>("match");
   const [simulating, setSimulating] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
@@ -86,6 +88,8 @@ export default function App() {
 
   const openAuth = useCallback(() => setAuthOpen(true), []);
   const closeAuth = useCallback(() => setAuthOpen(false), []);
+  const openScorecard = useCallback(() => setScorecardOpen(true), []);
+  const closeScorecard = useCallback(() => setScorecardOpen(false), []);
 
   const handleSimulate = useCallback(async () => {
     if (!token) return;
@@ -244,6 +248,7 @@ export default function App() {
             language={prefs.language}
             commentaryPlaying={prefs.commentaryPlaying}
             onToggleCommentary={prefs.toggleCommentary}
+            onOpenScorecard={openScorecard}
             inningsSummary={stream.inningsSummary}
             onDismissSummary={stream.dismissInningsSummary}
           />
@@ -278,6 +283,7 @@ export default function App() {
                 language={prefs.language}
                 commentaryPlaying={prefs.commentaryPlaying}
                 onToggleCommentary={prefs.toggleCommentary}
+                onOpenScorecard={openScorecard}
                 inningsSummary={stream.inningsSummary}
                 onDismissSummary={stream.dismissInningsSummary}
               />
@@ -389,6 +395,13 @@ export default function App() {
         onClose={closeAuth}
         onLogin={login}
         onSignup={signup}
+      />
+
+      <ScorecardModal
+        open={scorecardOpen}
+        match={stream.match}
+        scorecard={stream.scorecard}
+        onClose={closeScorecard}
       />
     </div>
   );
