@@ -127,6 +127,7 @@ class ChatMessageOut(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=500)
+    language: Literal["en", "hinglish", "hi"] = "en"
 
 
 class AskResponse(BaseModel):

@@ -335,7 +335,14 @@ async def test_ask_accuracy_refusal_commentary_and_numeric_guardrail(slice2_serv
         refuse_ans = r_refuse.json()["answer"].lower()
         assert any(
             phrase in refuse_ans
-            for phrase in ("don't have data", "cannot", "only answer", "stored live match")
+            for phrase in (
+                "don't have that information",
+                "don't have data",
+                "current match data",
+                "cannot",
+                "only answer",
+                "only analyze",
+            )
         )
 
         # Direct unit assertion for numeric guardrail
@@ -346,13 +353,9 @@ async def test_ask_accuracy_refusal_commentary_and_numeric_guardrail(slice2_serv
         # Integration check: if LLM hallucinates a number, answer falls back to deterministic grounded stats
         os.environ["GEMINI_API_KEY"] = "fake-key-for-mock"
         get_settings.cache_clear()
-        with (
-            patch(
-                "app.engines.ai_service._call_gemini_text",
-                new=AsyncMock(
-                    side_effect=["top_scorer", "V. Kohli is top scorer with 999 runs!"]
-                ),
-            ),
+        with patch(
+            "app.engines.ai_service._call_gemini_text",
+            new=AsyncMock(return_value="V. Kohli is top scorer with 999 runs!"),
         ):
             r_guard = await client.post(
                 "/api/matches/demo/ask",
@@ -364,3 +367,81 @@ async def test_ask_accuracy_refusal_commentary_and_numeric_guardrail(slice2_serv
             assert "V. Kohli" in guarded_ans and "10" in guarded_ans
         os.environ["GEMINI_API_KEY"] = ""
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_grounded_analyst_comparative_tactical_and_multilang(slice2_server):
+    base_url, _ = slice2_server
+
+    async with httpx.AsyncClient(base_url=base_url) as client:
+        admin_token = await _admin_login(client)
+
+        # Over 0 (6 legal balls = 14 runs, 2 fours + 1 six -> most expensive so far)
+        over0 = [
+            {"batter": "V. Kohli", "bowler": "M. Starc", "runs_off_bat": 4},
+            {"batter": "V. Kohli", "bowler": "M. Starc", "runs_off_bat": 6},
+            {"batter": "R. Sharma", "bowler": "M. Starc", "runs_off_bat": 4},
+            {"batter": "R. Sharma", "bowler": "M. Starc", "runs_off_bat": 0},
+            {"batter": "R. Sharma", "bowler": "M. Starc", "runs_off_bat": 0},
+            {"batter": "R. Sharma", "bowler": "M. Starc", "runs_off_bat": 0},
+        ]
+        # Over 1 (2 balls = 2 runs)
+        over1 = [
+            {"batter": "V. Kohli", "bowler": "P. Cummins", "runs_off_bat": 1},
+            {"batter": "R. Sharma", "bowler": "P. Cummins", "runs_off_bat": 1},
+        ]
+        for payload in over0 + over1:
+            r = await client.post(
+                "/api/matches/demo/simulate",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json=payload,
+            )
+            assert r.status_code == 200
+
+        # Comparative strike-rate question
+        r_cmp = await client.post(
+            "/api/matches/demo/ask",
+            json={"question": "Compare the top 2 batters' strike rates"},
+        )
+        assert r_cmp.status_code == 200
+        cmp_ans = r_cmp.json()["answer"]
+        assert "V. Kohli" in cmp_ans and "R. Sharma" in cmp_ans and "SR" in cmp_ans
+
+        # Most expensive over (Over 1 in 1-indexed display = 14 runs)
+        r_exp = await client.post(
+            "/api/matches/demo/ask",
+            json={"question": "Which over was the most expensive?"},
+        )
+        assert r_exp.status_code == 200
+        exp_ans = r_exp.json()["answer"]
+        assert "Over 1" in exp_ans and "14" in exp_ans
+
+        # Boundaries in last 3 overs (2 fours + 1 six = 3 total)
+        r_bnd = await client.post(
+            "/api/matches/demo/ask",
+            json={"question": "How many boundaries in the last 3 overs?"},
+        )
+        assert r_bnd.status_code == 200
+        assert "3 boundaries" in r_bnd.json()["answer"]
+
+        # Hinglish parameter response
+        r_hinglish = await client.post(
+            "/api/matches/demo/ask",
+            json={"question": "Who is the top scorer?", "language": "hinglish"},
+        )
+        assert r_hinglish.status_code == 200
+        assert "V. Kohli" in r_hinglish.json()["answer"]
+        assert "top scorer hain" in r_hinglish.json()["answer"].lower()
+
+        # Hindi parameter response + out-of-bounds refusal
+        r_hi = await client.post(
+            "/api/matches/demo/ask",
+            json={"question": "What is the weather tomorrow?", "language": "hi"},
+        )
+        assert r_hi.status_code == 200
+        assert "उपलब्ध नहीं" in r_hi.json()["answer"]
+
+        # Derived boundary total (fours+sixes = 3) allowed by smart numeric guardrail
+        source = {"fours": 2, "sixes": 1, "runs": 16, "over_by_over": [{"runs": 14, "fours": 2, "sixes": 1, "wickets": 0}]}
+        assert verify_numbers_grounded("There were 3 boundaries totaling 14 runs.", source) is True
+        assert verify_numbers_grounded("There were 77 boundaries today.", source) is False

@@ -96,3 +96,11 @@ krikbuzz-live/
 - [ ] Run `python backend/tests/test_live_deploy.py https://krikbuzz-l9yy.onrender.com` against the live Render URL & test in an Incognito Window.
 - [x] Finalize `README.md` and `ARCHITECTURE.md`.
 - [ ] **Submit on AccioJob portal well before 11:59 PM IST.**
+
+### Slice 4.5 — Grounded Analyst, Themes, Multi-Language, Audio & CI (Sun Dec 27, Afternoon)
+- [x] Upgrade `ai_service.py` to active models (`openai/gpt-oss-20b` / `openai/gpt-oss-120b` + `gemini-2.5-flash` / `gemini-2.0-flash`), varied broadcast fallback templates, rich DB snapshot, Grounded Analyst prompt (`en` / `hinglish` / `hi`), and smart numeric guardrail.
+- [x] Add `EN | Hinglish | हिंदी` selector (zero-cost client-side ball commentary localization + Ask/Voice language switching) and Play/Pause Live Commentary audio (paused by default).
+- [x] Add 3-theme CSS-variable switcher (**Stadium Afterdark**, **Broadcast Light**, **Midnight Gold**).
+- [x] Add one-tap **Share Score** card (`navigator.share` + clipboard fallback + 2s toast).
+- [x] Add zero-asset Web Audio API stadium SFX (`4` / `6` / `W`, muted by default) and GitHub Actions CI (`.github/workflows/ci.yml`).
+- [x] Sync `README.md`, `ARCHITECTURE.md`, and docs context files.

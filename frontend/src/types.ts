@@ -110,3 +110,7 @@ export interface AskResponse {
 export type ConnectionStatus = "connected" | "reconnecting" | "error";
 
 export type AppTab = "match" | "predict" | "ranks" | "chat" | "ask";
+
+export type LanguageCode = "en" | "hinglish" | "hi";
+
+export type ThemeId = "afterdark" | "light" | "midnight";

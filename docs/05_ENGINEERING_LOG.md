@@ -8,6 +8,7 @@
 - [x] Slice 3: Grounded AI (Intent-Routed Ask, Gated Commentary) & Mobile UI
 - [x] Slice 3.5: Stadium Afterdark Redesign, Quick Reactions & 60fps Perf Guardrails
 - [x] Slice 4: Bonus (Voice Ask + B2 PWA), Live Verification Script & Submission Docs
+- [x] Slice 4.5: Grounded Analyst AI, 3 Themes, Multi-Language, Stadium Audio, Share Card & CI
 
 ---
 
@@ -21,6 +22,7 @@
 | 2026-12-26 | `test_slice2_contract.py` (background demo loop) | `over=0` returned `409` on initial prediction and Ask test saw 5 balls instead of 4 | `run_demo_simulator` emits ball #1 immediately on lifespan startup before sleeping | Patched `main_mod.run_demo_simulator` inside `slice2_server` fixture to wait on `stop_event`; production startup stays immediately live |
 | 2026-12-26 | `routers/chat.py`, `routers/auth.py` | Starlette deprecation warning on `HTTP_422_UNPROCESSABLE_ENTITY` | Starlette 1.11+ deprecates the old constant name | Switched to `HTTP_422_UNPROCESSABLE_CONTENT`; zero warnings on `pytest` |
 | 2026-12-26 | `config.py`, `.env.example`, `AuthModal.tsx` | Demo login hint mismatch (`FanPass123!` / `AdminPass123!` vs `Fan@1234` / `Admin@1234`) | Initial Slice 1 defaults didn't match the updated demo credential convention | Aligned defaults and added quick-fill Fan & Admin buttons in `AuthModal.tsx` (note: delete stale local `krikbuzz.db` to re-seed updated hashes) |
+| 2026-12-27 | `ai_service.py`, `moderation.py` | Retired Groq model ID (`llama-3.1-8b-instant`) | Free-tier model deprecation risk on live commentary/fallback calls | Upgraded to active `openai/gpt-oss-20b` (commentary/mod) & `openai/gpt-oss-120b` (Ask fallback) with `gemini-2.5-flash` / `gemini-2.0-flash` and varied deterministic templates |
 
 ---
 

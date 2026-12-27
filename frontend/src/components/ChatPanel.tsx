@@ -29,13 +29,12 @@ const CRICKET_REACTIONS: { text: string; ariaLabel: string }[] = [
 ];
 
 const USERNAME_COLORS = [
-  "text-[#B6FF5C]",
-  "text-[#36D99A]",
-  "text-sky-300",
-  "text-amber-300",
-  "text-purple-300",
-  "text-pink-300",
-  "text-cyan-300",
+  "text-kb-accent",
+  "text-kb-secondary",
+  "text-amber-500",
+  "text-violet-500",
+  "text-pink-500",
+  "text-sky-500",
 ];
 
 function getUsernameColor(seed: string): string {
@@ -127,10 +126,10 @@ export const ChatPanel = memo(function ChatPanel({
       className="stadium-card flex h-[430px] flex-col p-4 lg:h-[400px]"
     >
       <div className="mb-2.5 flex items-center justify-between gap-2">
-        <h2 className="font-display text-xs font-bold uppercase tracking-wider text-[#F4F7F4]">
+        <h2 className="font-display text-xs font-bold uppercase tracking-wider text-kb-text">
           Fan Chat
         </h2>
-        <span className="text-[11px] text-[#929F96]">Moderated · 5/10s</span>
+        <span className="text-[11px] text-kb-muted">Moderated · 5/10s</span>
       </div>
 
       {/* Compact Twitch/Discord-style message list */}
@@ -142,13 +141,13 @@ export const ChatPanel = memo(function ChatPanel({
           <div className="space-y-2 py-2" aria-label="Loading chat messages">
             {[0, 1, 2, 3].map((i) => (
               <div key={i} className="animate-pulse">
-                <div className="h-6 w-4/5 rounded-lg bg-[#101713]" />
+                <div className="h-6 w-4/5 rounded-lg bg-kb-bg-alt" />
               </div>
             ))}
           </div>
         ) : visibleMessages.length === 0 ? (
-          <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-[#26332B] px-4 text-center">
-            <p className="text-xs text-[#929F96]">
+          <div className="flex h-full items-center justify-center rounded-xl border border-dashed border-kb-border px-4 text-center">
+            <p className="text-xs text-kb-muted">
               No chat messages yet. Drop a reaction below!
             </p>
           </div>
@@ -156,7 +155,7 @@ export const ChatPanel = memo(function ChatPanel({
           visibleMessages.map((msg) => (
             <div
               key={msg.id}
-              className="rounded-lg bg-[#101713]/80 px-2.5 py-1.5 text-xs leading-relaxed"
+              className="rounded-lg bg-kb-bg-alt px-2.5 py-1.5 text-xs leading-relaxed"
             >
               <span
                 className={`mr-1.5 font-semibold ${getUsernameColor(
@@ -165,7 +164,7 @@ export const ChatPanel = memo(function ChatPanel({
               >
                 {msg.user_name}:
               </span>
-              <span className="break-words text-[#F4F7F4]">{msg.text}</span>
+              <span className="break-words text-kb-text">{msg.text}</span>
             </div>
           ))
         )}
@@ -175,7 +174,7 @@ export const ChatPanel = memo(function ChatPanel({
       {error && (
         <div
           role="alert"
-          className="mt-2 rounded-xl border border-[#FF5C68]/40 bg-[#FF5C68]/10 px-3 py-1.5 text-xs font-medium text-[#FF5C68]"
+          className="mt-2 rounded-xl border border-kb-danger/40 bg-kb-danger/10 px-3 py-1.5 text-xs font-medium text-kb-danger"
         >
           {error}
         </div>
@@ -193,7 +192,7 @@ export const ChatPanel = memo(function ChatPanel({
             disabled={sending}
             aria-label={item.ariaLabel}
             onClick={() => handleReaction(item.text)}
-            className="shrink-0 rounded-full border border-[#26332B] bg-[#101713] px-2.5 py-1 text-[11px] font-semibold text-[#F4F7F4] transition-colors hover:border-[#B6FF5C]/60 hover:bg-[#B6FF5C]/10 hover:text-[#B6FF5C] disabled:opacity-45"
+            className="shrink-0 rounded-full border border-kb-border bg-kb-bg-alt px-2.5 py-1 text-[11px] font-semibold text-kb-text transition-colors hover:border-kb-accent/60 hover:bg-kb-accent/10 hover:text-kb-accent disabled:opacity-45"
           >
             {item.text}
           </button>
@@ -208,12 +207,12 @@ export const ChatPanel = memo(function ChatPanel({
           placeholder={user ? "Say something to the crowd..." : "Log in to chat..."}
           maxLength={500}
           aria-label="Chat message"
-          className="min-w-0 flex-1 rounded-xl border border-[#26332B] bg-[#090D0B] px-3 py-2 text-xs text-[#F4F7F4] placeholder:text-[#929F96]/60 focus:border-[#B6FF5C] focus:outline-none focus:ring-1 focus:ring-[#B6FF5C]"
+          className="min-w-0 flex-1 rounded-xl border border-kb-border bg-kb-bg px-3 py-2 text-xs text-kb-text placeholder:text-kb-muted/70 focus:border-kb-accent focus:outline-none focus:ring-1 focus:ring-kb-accent"
         />
         <button
           type="submit"
           disabled={sending || (user !== null && !text.trim())}
-          className="shrink-0 rounded-xl bg-[#B6FF5C] px-3.5 py-2 text-xs font-semibold text-[#090D0B] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+          className="shrink-0 rounded-xl bg-kb-accent px-3.5 py-2 text-xs font-semibold text-kb-accent-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
         >
           {user ? (sending ? "..." : "Send") : "Login"}
         </button>

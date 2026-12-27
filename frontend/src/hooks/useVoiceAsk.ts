@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LanguageCode } from "../types";
 
 interface SpeechRecognitionResultAlternative {
   transcript: string;
@@ -42,7 +43,11 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
 }
 
-export function useVoiceAsk() {
+function bcp47ForLanguage(language: LanguageCode): string {
+  return language === "hi" ? "hi-IN" : "en-IN";
+}
+
+export function useVoiceAsk(language: LanguageCode = "en") {
   const ctor = getSpeechRecognitionCtor();
   const isSupported = ctor !== null;
   const ttsSupported =
@@ -81,7 +86,7 @@ export function useVoiceAsk() {
       }
 
       const recognition = new Ctor();
-      recognition.lang = "en-IN";
+      recognition.lang = bcp47ForLanguage(language);
       recognition.continuous = false;
       recognition.interimResults = false;
 
@@ -120,7 +125,7 @@ export function useVoiceAsk() {
         setIsListening(false);
       }
     },
-    []
+    [language]
   );
 
   const speak = useCallback(
@@ -129,13 +134,14 @@ export function useVoiceAsk() {
       try {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = bcp47ForLanguage(language);
         utterance.rate = 1.05;
         window.speechSynthesis.speak(utterance);
       } catch {
         // ignore synthesis errors
       }
     },
-    [ttsSupported, readAloud]
+    [ttsSupported, readAloud, language]
   );
 
   return {

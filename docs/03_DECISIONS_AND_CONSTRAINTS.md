@@ -37,6 +37,14 @@
   - Restrict `backdrop-blur` strictly to sticky overlays/modals (never stacked on scrolling cards).
 - **Why:** Prevents long-running live tabs and mobile GPUs from stalling under continuous 3-second ball streams, live commentary updates, and active fan chat.
 
+### ADR-08: Grounded Match Analyst, Zero-Cost Client Localization, Web Audio SFX & CI
+- **Decision:**
+  - Upgrade **Ask the Match** from a 6-intent classifier to a **Grounded Match Analyst** using a rich DB match snapshot (batters, bowlers, over-by-over breakdown, most expensive over, fall of wickets, last 12 balls), active free-tier model IDs (Groq `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for Ask fallback, Gemini `gemini-2.5-flash` / `gemini-2.0-flash`), and a smart numeric guardrail allowing safe derived sums/differences while rejecting hallucinated stats.
+  - Keep WS `"type": "commentary"` in English and render `Hinglish` / `हिंदी` ball commentary **client-side** from structured ball JSON (`utils/localization.ts`) so language switching burns zero extra LLM quota.
+  - Synthesize subtle boundary/maximum/wicket cues via the native **Web Audio API** (`utils/stadiumAudio.ts`, muted by default, zero MP3 assets) and enforce live commentary **Play/Pause** (paused by default to respect autoplay policies).
+  - Support 3 WCAG-compliant CSS-variable themes (`afterdark`, `light`, `midnight`) toggled via `data-theme` on `<html>`, and automate `pytest` + `tsc/vite build` in `.github/workflows/ci.yml`.
+- **Why:** Raises product polish and analyst depth without adding infra costs, audio bloat, or extra LLM quota pressure.
+
 ---
 
 ## Non-Negotiable Engineering Invariants

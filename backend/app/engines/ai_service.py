@@ -2,7 +2,7 @@ import json
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from sqlalchemy import select, update
@@ -14,17 +14,12 @@ from app.engines.scorecard import compute_next_over, compute_run_rate, format_ov
 from app.engines.ws_hub import ws_hub
 from app.models import Ball, Match
 
-VALID_INTENTS = frozenset(
-    {
-        "top_scorer",
-        "bowler_stats",
-        "current_score",
-        "run_rate",
-        "wickets",
-        "over_summary",
-        "unsupported",
-    }
-)
+LanguageCode = Literal["en", "hinglish", "hi"]
+
+# Active free-tier models
+GROQ_COMMENTARY_MODEL = "openai/gpt-oss-20b"
+GROQ_ANALYST_MODEL = "openai/gpt-oss-120b"
+GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
 
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -32,9 +27,9 @@ _UNSUPPORTED_KEYWORDS = (
     "weather",
     "rain",
     "temperature",
-    "pitch",
-    "stadium",
-    "crowd",
+    "pitch report",
+    "stadium capacity",
+    "crowd size",
     "umpire",
     "referee",
     "age",
@@ -49,19 +44,47 @@ _UNSUPPORTED_KEYWORDS = (
     "jersey",
     "coach",
     "owner",
-    "prize",
+    "prize money",
     "ticket",
     "broadcast",
     "tv channel",
     "next match",
     "yesterday",
     "tomorrow",
-    "world cup winner",
+    "world cup",
+    "past tournament",
+    "history of",
+    "biography",
+    "capital of",
+    "stock price",
     "who will win",
     "prediction for the match",
-    "stock",
-    "capital of",
+    "trivia",
 )
+
+_REFUSAL_MESSAGES: dict[str, str] = {
+    "en": (
+        "I don't have that information in the current match data. "
+        "I can only analyze live scores, batters, bowlers, overs, boundaries, extras, "
+        "and ball-by-ball action from this match."
+    ),
+    "hinglish": (
+        "Yeh information current match data mein available nahi hai. "
+        "Main sirf is match ke live score, batters, bowlers, overs, boundaries, extras, "
+        "aur ball-by-ball stats ka analysis kar sakta hoon."
+    ),
+    "hi": (
+        "यह जानकारी वर्तमान मैच डेटा में उपलब्ध नहीं है। "
+        "मैं केवल इस मैच के लाइव स्कोर, बल्लेबाज़ों, गेंदबाज़ों, ओवर, चौकों-छक्कों, "
+        "एक्स्ट्रा और गेंद-दर-गेंद आंकड़ों का विश्लेषण कर सकता हूँ।"
+    ),
+}
+
+_LANGUAGE_INSTRUCTIONS: dict[str, str] = {
+    "en": "Respond in crisp, sharp English.",
+    "hinglish": "Respond in natural Hinglish (Hindi written in Roman/Latin script mixed with cricket English terms).",
+    "hi": "Respond in clear Hindi (Devanagari script) using natural cricket broadcast terms.",
+}
 
 
 def _normalize_number_token(token: str) -> Decimal | None:
@@ -80,15 +103,59 @@ def extract_numbers(text: str) -> set[Decimal]:
     return nums
 
 
+def _build_allowed_numbers(source_stats: dict[str, Any]) -> set[Decimal]:
+    allowed = extract_numbers(json.dumps(source_stats, default=str))
+
+    # Include safe derived numbers (boundary totals, last-3-over sums, diffs)
+    if "fours" in source_stats and "sixes" in source_stats:
+        fours = int(source_stats.get("fours") or 0)
+        sixes = int(source_stats.get("sixes") or 0)
+        allowed.add(Decimal(fours + sixes).normalize())
+        allowed.add(Decimal(fours * 4 + sixes * 6).normalize())
+
+    over_by_over = source_stats.get("over_by_over") or []
+    if isinstance(over_by_over, list) and over_by_over:
+        last_3 = over_by_over[-3:]
+        allowed.add(Decimal(sum(int(o.get("runs", 0)) for o in last_3)).normalize())
+        allowed.add(Decimal(sum(int(o.get("wickets", 0)) for o in last_3)).normalize())
+        allowed.add(Decimal(sum(int(o.get("fours", 0)) for o in last_3)).normalize())
+        allowed.add(Decimal(sum(int(o.get("sixes", 0)) for o in last_3)).normalize())
+        allowed.add(
+            Decimal(
+                sum(int(o.get("fours", 0)) + int(o.get("sixes", 0)) for o in last_3)
+            ).normalize()
+        )
+        allowed.add(Decimal(len(over_by_over)).normalize())
+
+    batters = source_stats.get("batters") or {}
+    if isinstance(batters, dict) and len(batters) >= 2:
+        sorted_bats = sorted(
+            batters.values(), key=lambda b: (b.get("runs", 0), b.get("strike_rate", 0)), reverse=True
+        )
+        top_two = sorted_bats[:2]
+        run_diff = abs(int(top_two[0].get("runs", 0)) - int(top_two[1].get("runs", 0)))
+        sr_diff = round(
+            abs(float(top_two[0].get("strike_rate", 0.0)) - float(top_two[1].get("strike_rate", 0.0))),
+            2,
+        )
+        allowed.add(Decimal(str(run_diff)).normalize())
+        allowed.add(Decimal(str(sr_diff)).normalize())
+        allowed.add(Decimal(str(round(sr_diff, 1))).normalize())
+        allowed.add(Decimal(str(round(sr_diff))).normalize())
+
+    return allowed
+
+
 def verify_numbers_grounded(candidate: str, source_stats: dict[str, Any]) -> bool:
     """
     Post-generation numeric guardrail.
-    Returns False if `candidate` contains ANY number not present in `source_stats`.
+    Returns False if `candidate` contains ANY number not present in `source_stats`
+    (or safely derivable from it such as boundary totals and top-2 deltas).
     """
     candidate_nums = extract_numbers(candidate)
     if not candidate_nums:
         return True
-    allowed_nums = extract_numbers(json.dumps(source_stats, default=str))
+    allowed_nums = _build_allowed_numbers(source_stats)
     return candidate_nums.issubset(allowed_nums)
 
 
@@ -100,26 +167,71 @@ def build_deterministic_commentary(ball: dict[str, Any]) -> str:
     extras = ball["extras"]
     extra_type = ball.get("extra_type")
     total = f"{ball['total_runs']}/{ball['total_wickets']}"
+    seq = int(ball.get("seq") or 0)
 
     if ball.get("is_wicket"):
         wtype = ball.get("wicket_type") or "out"
-        return f"{over_label}: WICKET! {bowler} removes {batter} ({wtype}). Score is now {total}."
+        templates = (
+            f"{over_label}: WICKET! {bowler} strikes — {batter} departs ({wtype})! Score {total}.",
+            f"{over_label}: Gone! Big breakthrough for {bowler}, {batter} is {wtype}. Now {total}.",
+            f"{over_label}: OUT! {bowler} outsmarts {batter} ({wtype}) as pressure builds at {total}.",
+        )
+        return templates[seq % len(templates)]
+
     if extra_type == "wide":
-        return f"{over_label}: Wide from {bowler} down the line, +{extras} extra. Score {total}."
+        templates = (
+            f"{over_label}: Wide from {bowler} drifting outside the line, +{extras} extra. Score {total}.",
+            f"{over_label}: Too wide from {bowler}! Umpire stretches arms for +{extras} extra. Total {total}.",
+        )
+        return templates[seq % len(templates)]
+
     if extra_type == "noball":
-        return f"{over_label}: No-ball from {bowler}! {batter} adds {runs_off_bat} off the bat (+{extras} extra). Score {total}."
+        templates = (
+            f"{over_label}: NO-BALL from {bowler}! {batter} collects {runs_off_bat} off the bat (+{extras} extra). Score {total}.",
+            f"{over_label}: Overstepped! {bowler} concedes a no-ball (+{extras} extra), {runs_off_bat} off the bat. Total {total}.",
+        )
+        return templates[seq % len(templates)]
+
     if runs_off_bat == 6:
-        return f"{over_label}: SIX! {batter} launches {bowler} over the ropes! Score {total}."
+        templates = (
+            f"{over_label}: SIX! {batter} launches {bowler} cleanly over the ropes! Score {total}.",
+            f"{over_label}: MASSIVE! {batter} deposits {bowler} deep into the stands for six! {total}.",
+            f"{over_label}: Maximum! Pure timing from {batter} off {bowler} — straight into the night sky. {total}.",
+        )
+        return templates[seq % len(templates)]
+
     if runs_off_bat == 4:
-        return f"{over_label}: FOUR! {batter} cracks {bowler} to the boundary. Score {total}."
+        templates = (
+            f"{over_label}: FOUR! {batter} cracks {bowler} through the gap to the fence. Score {total}.",
+            f"{over_label}: Crisp boundary! {batter} puts {bowler} away for four. Now {total}.",
+            f"{over_label}: Screaming drive from {batter} off {bowler} — races away for four! {total}.",
+        )
+        return templates[seq % len(templates)]
+
     if runs_off_bat == 0 and extras == 0:
-        return f"{over_label}: Dot ball. Tight line from {bowler} to {batter}. Score {total}."
+        templates = (
+            f"{over_label}: Dot ball. Tight line from {bowler} keeps {batter} quiet at {total}.",
+            f"{over_label}: Well bowled! {bowler} hits a hard length, no run for {batter}. Score {total}.",
+            f"{over_label}: Solid defense by {batter} off {bowler}, keeping the pressure steady. {total}.",
+        )
+        return templates[seq % len(templates)]
+
     total_ball_runs = runs_off_bat + extras
     unit = "run" if total_ball_runs == 1 else "runs"
-    return f"{over_label}: {bowler} to {batter}, {total_ball_runs} {unit}. Score {total}."
+    templates = (
+        f"{over_label}: {bowler} to {batter}, nudged away for {total_ball_runs} {unit}. Score {total}.",
+        f"{over_label}: Smart rotation! {batter} works {bowler} into space for {total_ball_runs} {unit}. Total {total}.",
+        f"{over_label}: {batter} keeps the scoreboard ticking off {bowler}, {total_ball_runs} {unit}. Now {total}.",
+    )
+    return templates[seq % len(templates)]
 
 
-async def _call_groq_text(prompt: str, timeout: float, max_tokens: int = 120) -> str | None:
+async def _call_groq_text(
+    prompt: str,
+    timeout: float,
+    max_tokens: int = 160,
+    model: str = GROQ_COMMENTARY_MODEL,
+) -> str | None:
     settings = get_settings()
     if not settings.GROQ_API_KEY:
         return None
@@ -129,9 +241,9 @@ async def _call_groq_text(prompt: str, timeout: float, max_tokens: int = 120) ->
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
                 json={
-                    "model": "llama-3.1-8b-instant",
+                    "model": model,
                     "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.2,
+                    "temperature": 0.25,
                     "max_tokens": max_tokens,
                 },
             )
@@ -149,36 +261,45 @@ async def _call_groq_text(prompt: str, timeout: float, max_tokens: int = 120) ->
         return None
 
 
-async def _call_gemini_text(prompt: str, timeout: float, max_tokens: int = 180) -> str | None:
+async def _call_gemini_text(
+    prompt: str,
+    timeout: float,
+    max_tokens: int = 240,
+    system_instruction: str | None = None,
+) -> str | None:
     settings = get_settings()
     if not settings.GEMINI_API_KEY:
         return None
+    body: dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
+    }
+    if system_instruction:
+        body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
+
     try:
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
-        )
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
-                },
-            )
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
-            text = (
-                data.get("candidates", [{}])[0]
-                .get("content", {})
-                .get("parts", [{}])[0]
-                .get("text", "")
-                .strip()
-            )
-            return text or None
+            for model in GEMINI_MODELS:
+                url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    f"{model}:generateContent?key={settings.GEMINI_API_KEY}"
+                )
+                resp = await client.post(url, json=body)
+                if resp.status_code != 200:
+                    continue
+                data = resp.json()
+                text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if text:
+                    return text
     except Exception:
         return None
+    return None
 
 
 async def generate_and_broadcast_commentary(
@@ -189,7 +310,8 @@ async def generate_and_broadcast_commentary(
     """
     Generate 1-line commentary strictly from ball JSON, persist to balls.commentary,
     and broadcast `"type": "commentary"`.
-    Active-Listener Gate: only calls Groq when WS clients are connected or force_llm=True.
+    Active-Listener Gate: only calls LLMs when WS clients are connected or force_llm=True.
+    Groq (openai/gpt-oss-20b) primary -> Gemini fallback -> varied deterministic broadcast template.
     """
     factory = session_factory or db_mod.async_session_factory
     match_id = ball_payload["match_id"]
@@ -212,11 +334,15 @@ async def generate_and_broadcast_commentary(
             "overs": ball_payload["overs"],
         }
         prompt = (
-            "Write ONE crisp, exciting cricket commentary sentence (max 22 words) "
+            "Write ONE crisp, exciting cricket broadcast commentary sentence (max 22 words) "
             "using ONLY the facts and numbers in this ball JSON. Do not invent anything.\n"
             f"{json.dumps(slim_ball)}"
         )
-        candidate = await _call_groq_text(prompt, timeout=2.0, max_tokens=60)
+        candidate = await _call_groq_text(
+            prompt, timeout=2.0, max_tokens=80, model=GROQ_COMMENTARY_MODEL
+        )
+        if candidate is None:
+            candidate = await _call_gemini_text(prompt, timeout=2.0, max_tokens=80)
         if candidate and verify_numbers_grounded(candidate, slim_ball):
             commentary = candidate.replace("\n", " ").strip()
 
@@ -261,13 +387,18 @@ def _compute_stats_from_balls(
             "run_rate": 0.0,
             "nextOver": 0,
             "total_deliveries": 0,
+            "extras": 0,
             "fours": 0,
             "sixes": 0,
             "top_scorer": None,
             "top_wicket_taker": None,
+            "most_expensive_over": None,
             "batters": {},
             "bowlers": {},
+            "over_by_over": [],
             "recent_overs": [],
+            "fall_of_wickets": [],
+            "last_12_balls": [],
         }
 
     latest = balls[-1]
@@ -276,7 +407,15 @@ def _compute_stats_from_balls(
     legal_balls = latest.legal_balls
 
     batters: dict[str, dict[str, Any]] = defaultdict(
-        lambda: {"runs": 0, "balls": 0, "fours": 0, "sixes": 0, "strike_rate": 0.0}
+        lambda: {
+            "runs": 0,
+            "balls": 0,
+            "fours": 0,
+            "sixes": 0,
+            "strike_rate": 0.0,
+            "out": False,
+            "dismissal": "not out",
+        }
     )
     bowlers: dict[str, dict[str, Any]] = defaultdict(
         lambda: {
@@ -287,11 +426,17 @@ def _compute_stats_from_balls(
             "economy": 0.0,
         }
     )
-    over_totals: dict[int, dict[str, int]] = defaultdict(lambda: {"runs": 0, "wickets": 0})
+    over_totals: dict[int, dict[str, int]] = defaultdict(
+        lambda: {"runs": 0, "wickets": 0, "fours": 0, "sixes": 0, "extras": 0}
+    )
+    fall_of_wickets: list[dict[str, Any]] = []
     fours = 0
     sixes = 0
+    total_extras = 0
 
     for b in balls:
+        total_extras += b.extras
+
         bat = batters[b.batter]
         bat["runs"] += b.runs_off_bat
         if b.extra_type != "wide":
@@ -312,9 +457,26 @@ def _compute_stats_from_balls(
             bowl["legal_balls"] += 1
         if b.is_wicket:
             bowl["wickets"] += 1
+            bat["out"] = True
+            bat["dismissal"] = f"{b.wicket_type or 'out'} b {b.bowler}"
+            fall_of_wickets.append(
+                {
+                    "wicket_number": b.total_wickets,
+                    "score": f"{b.total_runs}/{b.total_wickets}",
+                    "overs": format_overs(b.legal_balls),
+                    "batter": b.batter,
+                    "bowler": b.bowler,
+                    "wicket_type": b.wicket_type or "out",
+                }
+            )
 
         ov = over_totals[b.over_number]
         ov["runs"] += b.runs_off_bat + b.extras
+        ov["extras"] += b.extras
+        if b.runs_off_bat == 4:
+            ov["fours"] += 1
+        elif b.runs_off_bat == 6:
+            ov["sixes"] += 1
         if b.is_wicket:
             ov["wickets"] += 1
 
@@ -334,6 +496,7 @@ def _compute_stats_from_balls(
             "name": top_scorer_item[0],
             "runs": top_scorer_item[1]["runs"],
             "balls": top_scorer_item[1]["balls"],
+            "strike_rate": top_scorer_item[1]["strike_rate"],
         }
         if top_scorer_item
         else None
@@ -349,19 +512,43 @@ def _compute_stats_from_balls(
             "name": top_bowler_item[0],
             "wickets": top_bowler_item[1]["wickets"],
             "runs_conceded": top_bowler_item[1]["runs_conceded"],
+            "overs": top_bowler_item[1]["overs"],
+            "economy": top_bowler_item[1]["economy"],
         }
         if top_bowler_item
         else None
     )
 
-    recent_overs = [
+    over_by_over = [
         {
             "over_number": ov_num,
             "display_over": ov_num + 1,
             "runs": ov_data["runs"],
             "wickets": ov_data["wickets"],
+            "fours": ov_data["fours"],
+            "sixes": ov_data["sixes"],
+            "extras": ov_data["extras"],
         }
-        for ov_num, ov_data in sorted(over_totals.items())[-5:]
+        for ov_num, ov_data in sorted(over_totals.items())
+    ]
+
+    most_expensive = (
+        max(over_by_over, key=lambda o: (o["runs"], -o["wickets"]), default=None)
+    )
+
+    last_12_balls = [
+        {
+            "over": f"{b.over_number}.{b.ball_in_over}",
+            "batter": b.batter,
+            "bowler": b.bowler,
+            "runs_off_bat": b.runs_off_bat,
+            "extras": b.extras,
+            "extra_type": b.extra_type,
+            "is_wicket": b.is_wicket,
+            "wicket_type": b.wicket_type,
+            "score": f"{b.total_runs}/{b.total_wickets}",
+        }
+        for b in balls[-12:]
     ]
 
     return {
@@ -375,13 +562,18 @@ def _compute_stats_from_balls(
         "run_rate": compute_run_rate(runs, legal_balls),
         "nextOver": compute_next_over(legal_balls),
         "total_deliveries": len(balls),
+        "extras": total_extras,
         "fours": fours,
         "sixes": sixes,
         "top_scorer": top_scorer,
         "top_wicket_taker": top_wicket_taker,
+        "most_expensive_over": most_expensive,
         "batters": dict(batters),
         "bowlers": dict(bowlers),
-        "recent_overs": recent_overs,
+        "over_by_over": over_by_over,
+        "recent_overs": over_by_over[-5:],
+        "fall_of_wickets": fall_of_wickets,
+        "last_12_balls": last_12_balls,
     }
 
 
@@ -404,7 +596,6 @@ async def compute_match_stats(db: AsyncSession, match_id: str) -> dict[str, Any]
     innings_stats = _compute_stats_from_balls(
         balls, match.current_cycle, match.current_innings
     )
-    # If the innings just rolled over and has 0 balls, fall back to previous innings in same cycle
     if not balls and match.current_innings == 2:
         prev_res = await db.execute(
             select(Ball)
@@ -428,169 +619,277 @@ async def compute_match_stats(db: AsyncSession, match_id: str) -> dict[str, Any]
     return innings_stats
 
 
-def classify_intent_local(question: str) -> str:
+def _is_clearly_out_of_scope(question: str) -> bool:
     q = (question or "").strip().lower()
     if not q:
-        return "unsupported"
+        return True
+    return any(kw in q for kw in _UNSUPPORTED_KEYWORDS)
 
-    for kw in _UNSUPPORTED_KEYWORDS:
-        if kw in q:
-            return "unsupported"
 
+def _format_refusal(language: LanguageCode) -> str:
+    return _REFUSAL_MESSAGES.get(language, _REFUSAL_MESSAGES["en"])
+
+
+def build_deterministic_analyst_answer(
+    question: str, stats: dict[str, Any], language: LanguageCode = "en"
+) -> str:
+    q = (question or "").strip().lower()
+    if _is_clearly_out_of_scope(q):
+        return _format_refusal(language)
+
+    if stats.get("total_deliveries", 0) == 0:
+        if language == "hi":
+            return "अभी इस पारी में कोई गेंद नहीं फेंकी गई है। स्कोर 0/0 (0.0 ओवर) है।"
+        if language == "hinglish":
+            return "Abhi is innings mein koi ball nahi hui hai. Score 0/0 (0.0 overs) hai."
+        return "No deliveries have been bowled yet in the current innings. Score is 0/0 (0.0 overs)."
+
+    # Expensive over
+    if any(k in q for k in ("expensive", "costliest", "most runs in an over", "biggest over")):
+        exp = stats.get("most_expensive_over")
+        if not exp:
+            return _format_refusal(language)
+        if language == "hi":
+            return (
+                f"सबसे महंगा ओवर ओवर {exp['display_over']} रहा, "
+                f"जिसमें {exp['runs']} रन बने और {exp['wickets']} विकेट गिरे।"
+            )
+        if language == "hinglish":
+            return (
+                f"Sabse mehenga over Over {exp['display_over']} raha — "
+                f"isme {exp['runs']} runs aaye aur {exp['wickets']} wickets gire."
+            )
+        return (
+            f"Over {exp['display_over']} has been the most expensive so far, "
+            f"conceding {exp['runs']} runs with {exp['wickets']} wicket(s)."
+        )
+
+    # Compare top 2 batters / strike rate comparison
+    if "compare" in q or ("strike rate" in q and ("top" in q or "2" in q or "two" in q)):
+        batters = stats.get("batters") or {}
+        ranked = sorted(
+            batters.items(), key=lambda kv: (kv[1]["runs"], kv[1]["strike_rate"]), reverse=True
+        )
+        if len(ranked) >= 2:
+            (n1, b1), (n2, b2) = ranked[0], ranked[1]
+            if language == "hi":
+                return (
+                    f"{n1} ने {b1['runs']} रन ({b1['balls']} गेंद, SR {b1['strike_rate']}) बनाए हैं, "
+                    f"जबकि {n2} ने {b2['runs']} रन ({b2['balls']} गेंद, SR {b2['strike_rate']}) बनाए हैं।"
+                )
+            if language == "hinglish":
+                return (
+                    f"{n1} ne {b1['runs']} runs ({b1['balls']} balls, SR {b1['strike_rate']}) banaye hain, "
+                    f"jabki {n2} ne {b2['runs']} runs ({b2['balls']} balls, SR {b2['strike_rate']}) banaye hain."
+                )
+            return (
+                f"{n1} leads with {b1['runs']} off {b1['balls']} balls (SR {b1['strike_rate']}), "
+                f"compared to {n2} with {b2['runs']} off {b2['balls']} balls (SR {b2['strike_rate']})."
+            )
+
+    # Boundaries in last 3 overs / total boundaries
+    if any(k in q for k in ("boundar", "four", "six", "4s", "6s")):
+        if "last 3" in q or "last three" in q or "recent" in q:
+            last_3 = (stats.get("over_by_over") or [])[-3:]
+            f4 = sum(o["fours"] for o in last_3)
+            s6 = sum(o["sixes"] for o in last_3)
+            total_b = f4 + s6
+            if language == "hi":
+                return f"पिछले {len(last_3)} ओवर में कुल {total_b} बाउंड्री लगी हैं ({f4} चौके, {s6} छक्के)।"
+            if language == "hinglish":
+                return f"Last {len(last_3)} overs mein total {total_b} boundaries lagi hain ({f4} fours, {s6} sixes)."
+            return (
+                f"There have been {total_b} boundaries in the last {len(last_3)} over(s): "
+                f"{f4} fours and {s6} sixes."
+            )
+        f4, s6 = stats["fours"], stats["sixes"]
+        if language == "hi":
+            return f"अब तक कुल {f4 + s6} बाउंड्री लगी हैं ({f4} चौके और {s6} छक्के)।"
+        if language == "hinglish":
+            return f"Ab tak total {f4 + s6} boundaries lagi hain ({f4} fours aur {s6} sixes)."
+        return f"The innings features {f4 + s6} total boundaries so far: {f4} fours and {s6} sixes."
+
+    # Fall of wickets
+    if "fall of wicket" in q or "fow" in q:
+        fow = stats.get("fall_of_wickets") or []
+        if not fow:
+            return "No wickets have fallen yet in the current innings."
+        parts = [f"{w['score']} ({w['batter']}, {w['overs']})" for w in fow]
+        return "Fall of wickets: " + ", ".join(parts) + "."
+
+    # Top scorer
     if any(
         k in q
-        for k in ("top scorer", "highest scorer", "most runs", "leading scorer", "best batter", "who scored the most")
+        for k in ("top scorer", "highest scorer", "most runs", "leading scorer", "best batter", "who scored")
     ):
-        return "top_scorer"
+        top = stats.get("top_scorer")
+        if not top:
+            return "No batting data is available yet."
+        if language == "hi":
+            return (
+                f"{top['name']} शीर्ष स्कोरर हैं — {top['runs']} रन "
+                f"({top['balls']} गेंद, स्ट्राइक रेट {top['strike_rate']})।"
+            )
+        if language == "hinglish":
+            return (
+                f"{top['name']} top scorer hain — {top['runs']} runs "
+                f"({top['balls']} balls, SR {top['strike_rate']})."
+            )
+        return (
+            f"{top['name']} is the top scorer with {top['runs']} runs off {top['balls']} balls "
+            f"(SR {top['strike_rate']})."
+        )
+
+    # Bowler stats / most wickets
     if any(
         k in q
         for k in ("bowler", "most wickets", "leading wicket", "best bowling", "economy", "wicket taker")
     ):
-        return "bowler_stats"
-    if any(k in q for k in ("run rate", "rpo", "scoring rate")):
-        return "run_rate"
-    if any(k in q for k in ("how many wickets", "wickets fallen", "wickets down", "wicket")):
-        return "wickets"
-    if any(k in q for k in ("last over", "recent over", "over summary", "previous over", "this over", "overs")):
-        return "over_summary"
-    if any(k in q for k in ("score", "runs", "total", "status", "summary", "how many")):
-        return "current_score"
-
-    return "unsupported"
-
-
-async def classify_intent(question: str) -> str:
-    local = classify_intent_local(question)
-    if local == "unsupported":
-        # Check whether the question explicitly mentions an out-of-scope keyword
-        q = (question or "").lower()
-        if any(kw in q for kw in _UNSUPPORTED_KEYWORDS):
-            return "unsupported"
-
-    settings = get_settings()
-    if settings.GEMINI_API_KEY or settings.GROQ_API_KEY:
-        prompt = (
-            "Classify this cricket question into EXACTLY ONE of these intents:\n"
-            "top_scorer, bowler_stats, current_score, run_rate, wickets, over_summary, unsupported\n"
-            "Use 'unsupported' for anything outside live ball-by-ball stats "
-            "(weather, player age, pitch report, predictions, history, etc.).\n"
-            "Reply with ONLY the intent label.\n\n"
-            f"Question: {question}"
-        )
-        raw = await _call_gemini_text(prompt, timeout=3.0, max_tokens=16)
-        if raw is None:
-            raw = await _call_groq_text(prompt, timeout=2.5, max_tokens=16)
-        if raw:
-            label = raw.strip().lower().splitlines()[0].strip("` .")
-            if label in VALID_INTENTS:
-                return label
-
-    return local
-
-
-def build_deterministic_answer(intent: str, stats: dict[str, Any]) -> str:
-    if intent == "unsupported":
-        return (
-            "I can only answer questions using the stored live match statistics "
-            "(score, run rate, wickets, top scorer, bowler stats, and recent overs). "
-            "I don't have data to answer that question."
-        )
-
-    if stats.get("total_deliveries", 0) == 0:
-        return "No deliveries have been bowled yet in the current innings. Score is 0/0 (0.0 overs)."
-
-    if intent == "top_scorer":
-        top = stats.get("top_scorer")
-        if not top:
-            return "No batting data is available yet."
-        return (
-            f"{top['name']} is the top scorer with {top['runs']} runs "
-            f"off {top['balls']} balls."
-        )
-
-    if intent == "bowler_stats":
         top_b = stats.get("top_wicket_taker")
         if not top_b:
             return "No bowling data is available yet."
-        b_full = stats.get("bowlers", {}).get(top_b["name"], {})
+        if language == "hi":
+            return (
+                f"{top_b['name']} गेंदबाज़ी में आगे हैं: {top_b['overs']} ओवर में "
+                f"{top_b['runs_conceded']} रन देकर {top_b['wickets']} विकेट (इकोनॉमी {top_b['economy']})।"
+            )
+        if language == "hinglish":
+            return (
+                f"{top_b['name']} bowling mein lead kar rahe hain: {top_b['wickets']} wickets "
+                f"for {top_b['runs_conceded']} runs in {top_b['overs']} overs (economy {top_b['economy']})."
+            )
         return (
             f"{top_b['name']} leads the bowling with {top_b['wickets']} wickets "
-            f"for {top_b['runs_conceded']} runs in {b_full.get('overs', '0.0')} overs "
-            f"(economy {b_full.get('economy', 0.0)})."
+            f"for {top_b['runs_conceded']} runs in {top_b['overs']} overs "
+            f"(economy {top_b['economy']})."
         )
 
-    if intent == "run_rate":
+    # Run rate
+    if any(k in q for k in ("run rate", "rpo", "scoring rate", "crr")):
+        if language == "hi":
+            return (
+                f"वर्तमान रन रेट {stats['run_rate']} है। स्कोर {stats['runs']}/{stats['wickets']} ({stats['overs']} ओवर)।"
+            )
+        if language == "hinglish":
+            return (
+                f"Current run rate {stats['run_rate']} hai — score {stats['runs']}/{stats['wickets']} ({stats['overs']} overs)."
+            )
         return (
             f"The current run rate is {stats['run_rate']} "
             f"with a score of {stats['runs']}/{stats['wickets']} in {stats['overs']} overs."
         )
 
-    if intent == "wickets":
+    # Wickets
+    if "wicket" in q:
+        if language == "hi":
+            return f"अब तक {stats['wickets']} विकेट गिरे हैं। स्कोर {stats['runs']}/{stats['wickets']} ({stats['overs']} ओवर)।"
+        if language == "hinglish":
+            return f"Ab tak {stats['wickets']} wickets gire hain — score {stats['runs']}/{stats['wickets']} ({stats['overs']} overs)."
         return (
             f"{stats['wickets']} wickets have fallen so far, "
             f"with the score at {stats['runs']}/{stats['wickets']} ({stats['overs']} overs)."
         )
 
-    if intent == "over_summary":
+    # Over summary
+    if "over" in q:
         recent = stats.get("recent_overs") or []
         if not recent:
-            return "No completed or started overs are recorded yet."
+            return "No overs have been recorded yet."
         parts = [
-            f"Over {o['display_over']}: {o['runs']} runs, {o['wickets']} wickets"
+            f"Over {o['display_over']}: {o['runs']} runs, {o['wickets']} wkts"
             for o in recent[-3:]
         ]
         return "Recent overs — " + "; ".join(parts) + "."
 
-    # current_score
-    return (
-        f"Score is {stats['runs']}/{stats['wickets']} in {stats['overs']} overs "
-        f"(run rate {stats['run_rate']})."
-    )
+    # Current score / status
+    if any(k in q for k in ("score", "runs", "total", "status", "summary", "extras")):
+        if language == "hi":
+            return (
+                f"वर्तमान स्कोर {stats['runs']}/{stats['wickets']} ({stats['overs']} ओवर, "
+                f"रन रेट {stats['run_rate']}, एक्स्ट्रा {stats['extras']})।"
+            )
+        if language == "hinglish":
+            return (
+                f"Score hai {stats['runs']}/{stats['wickets']} ({stats['overs']} overs, "
+                f"RR {stats['run_rate']}, extras {stats['extras']})."
+            )
+        return (
+            f"Score is {stats['runs']}/{stats['wickets']} in {stats['overs']} overs "
+            f"(run rate {stats['run_rate']}, extras {stats['extras']})."
+        )
+
+    # Default refusal for unrelated questions that didn't match cricket stats
+    return _format_refusal(language)
 
 
 async def answer_match_question(
-    db: AsyncSession, match_id: str, question: str
+    db: AsyncSession,
+    match_id: str,
+    question: str,
+    language: LanguageCode = "en",
 ) -> dict[str, Any]:
+    lang: LanguageCode = language if language in ("en", "hinglish", "hi") else "en"
     stats = await compute_match_stats(db, match_id)
-    intent = await classify_intent(question)
 
-    if intent == "unsupported":
+    # Immediate zero-cost refusal for clearly out-of-scope questions
+    if _is_clearly_out_of_scope(question):
         return {
-            "intent": "unsupported",
-            "answer": build_deterministic_answer("unsupported", stats),
+            "answer": _format_refusal(lang),
             "grounded": True,
+            "language": lang,
         }
 
-    fallback_answer = build_deterministic_answer(intent, stats)
+    fallback_answer = build_deterministic_analyst_answer(question, stats, language=lang)
     settings = get_settings()
     if not (settings.GEMINI_API_KEY or settings.GROQ_API_KEY):
         return {
-            "intent": intent,
             "answer": fallback_answer,
             "grounded": True,
+            "language": lang,
         }
 
-    prompt = (
-        "Answer the user's cricket question in 1-2 concise sentences using ONLY "
-        "the numbers and names in this JSON stats object. Never invent or calculate new numbers.\n\n"
-        f"Question: {question}\n"
-        f"Stats: {json.dumps(stats)}"
+    system_instruction = (
+        "You are Krikbuzz Live's Grounded Match Analyst. "
+        "Answer ONLY using the provided JSON match snapshot. "
+        "You may answer comparative, tactical, and analytical questions (such as most expensive over, "
+        "strike rate comparisons, boundaries in recent overs, fall of wickets) strictly from the data. "
+        "Do NOT use outside knowledge, player biographies, weather, past tournaments, or trivia. "
+        "If the question cannot be answered from the match snapshot, clearly refuse and state that "
+        "the current match data does not contain that information. "
+        "Never invent numbers. Reply in 2 to 4 sharp sentences. "
+        f"{_LANGUAGE_INSTRUCTIONS[lang]}"
     )
-    candidate = await _call_gemini_text(prompt, timeout=5.0, max_tokens=120)
+
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Match Snapshot JSON:\n{json.dumps(stats)}"
+    )
+
+    candidate = await _call_gemini_text(
+        prompt,
+        timeout=5.5,
+        max_tokens=260,
+        system_instruction=system_instruction,
+    )
     if candidate is None:
-        candidate = await _call_groq_text(prompt, timeout=3.0, max_tokens=120)
+        candidate = await _call_groq_text(
+            f"{system_instruction}\n\n{prompt}",
+            timeout=2.5,
+            max_tokens=260,
+            model=GROQ_ANALYST_MODEL,
+        )
 
     if candidate and verify_numbers_grounded(candidate, stats):
         return {
-            "intent": intent,
             "answer": candidate.strip(),
             "grounded": True,
+            "language": lang,
         }
 
     return {
-        "intent": intent,
         "answer": fallback_answer,
         "grounded": True,
+        "language": lang,
     }
 
 
@@ -601,7 +900,7 @@ def _build_deterministic_innings_summary(stats: dict[str, Any]) -> list[str]:
     top_s = stats.get("top_scorer")
     if top_s:
         highlights.append(
-            f"Top scorer: {top_s['name']} with {top_s['runs']} off {top_s['balls']} balls."
+            f"Top scorer: {top_s['name']} with {top_s['runs']} off {top_s['balls']} balls (SR {top_s['strike_rate']})."
         )
     else:
         highlights.append(f"Boundaries hit: {stats['fours']} fours and {stats['sixes']} sixes.")
@@ -646,9 +945,11 @@ async def generate_and_broadcast_innings_summary(
             "from this JSON. Do not invent any numbers.\n"
             f"{json.dumps(stats)}"
         )
-        candidate = await _call_groq_text(prompt, timeout=3.0, max_tokens=160)
+        candidate = await _call_groq_text(
+            prompt, timeout=3.0, max_tokens=180, model=GROQ_COMMENTARY_MODEL
+        )
         if candidate is None:
-            candidate = await _call_gemini_text(prompt, timeout=4.0, max_tokens=160)
+            candidate = await _call_gemini_text(prompt, timeout=4.0, max_tokens=180)
         if candidate and verify_numbers_grounded(candidate, stats):
             lines = [
                 ln.lstrip("-•*0123456789. ").strip()

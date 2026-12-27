@@ -16,18 +16,18 @@ const PODIUM_STYLES: Record<
   { ring: string; badge: string; label: string }
 > = {
   1: {
-    ring: "border-[#B6FF5C]/50 bg-[#B6FF5C]/10",
-    badge: "bg-[#B6FF5C] text-[#090D0B]",
+    ring: "border-kb-accent/50 bg-kb-accent/10",
+    badge: "bg-kb-accent text-kb-accent-fg",
     label: "1ST",
   },
   2: {
-    ring: "border-[#36D99A]/40 bg-[#36D99A]/10",
-    badge: "bg-[#36D99A] text-[#090D0B]",
+    ring: "border-kb-secondary/45 bg-kb-secondary/10",
+    badge: "bg-kb-secondary text-kb-secondary-fg",
     label: "2ND",
   },
   3: {
-    ring: "border-amber-400/40 bg-amber-400/10",
-    badge: "bg-amber-400 text-[#090D0B]",
+    ring: "border-amber-500/40 bg-amber-500/10",
+    badge: "bg-amber-500 text-slate-950",
     label: "3RD",
   },
 };
@@ -41,23 +41,20 @@ export const Leaderboard = memo(function Leaderboard({
   const rest = entries.slice(3);
 
   return (
-    <section
-      aria-label="Live Leaderboard"
-      className="stadium-card p-4"
-    >
+    <section aria-label="Live Leaderboard" className="stadium-card p-4">
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-display text-xs font-bold uppercase tracking-wider text-[#F4F7F4]">
+        <h2 className="font-display text-xs font-bold uppercase tracking-wider text-kb-text">
           Leaderboard
         </h2>
-        <span className="text-[11px] font-medium text-[#36D99A]">
+        <span className="text-[11px] font-medium text-kb-secondary">
           Live Rankings
         </span>
       </div>
 
       {lastScoredInfo && (
-        <p className="mb-3 rounded-lg border border-[#26332B] bg-[#090D0B] px-2.5 py-1.5 text-[11px] text-[#929F96]">
+        <p className="mb-3 rounded-lg border border-kb-border bg-kb-bg-alt px-2.5 py-1.5 text-[11px] text-kb-muted">
           Last scored: Over {lastScoredInfo.over + 1} ·{" "}
-          <span className="font-semibold tabular-nums text-[#F4F7F4]">
+          <span className="font-semibold tabular-nums text-kb-text">
             {lastScoredInfo.overRuns} runs
           </span>{" "}
           ({lastScoredInfo.actualBucket})
@@ -67,18 +64,15 @@ export const Leaderboard = memo(function Leaderboard({
       {loading && entries.length === 0 ? (
         <div className="space-y-2" aria-label="Loading leaderboard">
           {[0, 1, 2].map((i) => (
-            <div
-              key={i}
-              className="h-11 animate-pulse rounded-xl bg-[#101713]"
-            />
+            <div key={i} className="h-11 animate-pulse rounded-xl bg-kb-bg-alt" />
           ))}
         </div>
       ) : entries.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[#26332B] py-7 text-center">
-          <p className="text-xs font-medium text-[#929F96]">
+        <div className="rounded-xl border border-dashed border-kb-border py-7 text-center">
+          <p className="text-xs font-medium text-kb-muted">
             No predictions yet
           </p>
-          <p className="mt-1 text-[11px] text-[#929F96]/70">
+          <p className="mt-1 text-[11px] text-kb-muted/75">
             Lock a bucket to claim #1 on the podium.
           </p>
         </div>
@@ -98,13 +92,13 @@ export const Leaderboard = memo(function Leaderboard({
                   >
                     {style.label}
                   </span>
-                  <p className="mt-1.5 w-full truncate text-xs font-semibold text-[#F4F7F4]">
+                  <p className="mt-1.5 w-full truncate text-xs font-semibold text-kb-text">
                     {entry.name}
                   </p>
-                  <p className="font-display mt-0.5 text-sm font-bold tabular-nums text-[#B6FF5C]">
+                  <p className="font-display mt-0.5 text-sm font-bold tabular-nums text-kb-accent">
                     {entry.points}
                   </p>
-                  <p className="text-[9px] text-[#929F96]">
+                  <p className="text-[9px] text-kb-muted">
                     {entry.correct_predictions}/{entry.total_predictions} exact
                   </p>
                 </div>
@@ -113,21 +107,21 @@ export const Leaderboard = memo(function Leaderboard({
           </div>
 
           {rest.length > 0 && (
-            <ol className="divide-y divide-[#26332B]/70 border-t border-[#26332B]/70 pt-1">
+            <ol className="divide-y divide-kb-border/70 border-t border-kb-border/70 pt-1">
               {rest.map((entry) => (
                 <li
                   key={entry.user_id}
                   className="flex items-center justify-between gap-2 py-2 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#101713] font-mono text-[10px] font-bold text-[#929F96]">
+                    <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-kb-bg-alt font-mono text-[10px] font-bold text-kb-muted">
                       {entry.rank}
                     </span>
-                    <span className="truncate font-medium text-[#F4F7F4]">
+                    <span className="truncate font-medium text-kb-text">
                       {entry.name}
                     </span>
                   </div>
-                  <span className="shrink-0 font-display font-bold tabular-nums text-[#36D99A]">
+                  <span className="shrink-0 font-display font-bold tabular-nums text-kb-secondary">
                     {entry.points} pts
                   </span>
                 </li>

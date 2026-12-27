@@ -170,7 +170,15 @@ async def run_verification(base_url: str) -> None:
         answer_refuse = r_ask_refuse.json().get("answer", "").lower()
         assert any(
             phrase in answer_refuse
-            for phrase in ("don't have data", "cannot", "only answer", "stored live match", "no data")
+            for phrase in (
+                "don't have that information",
+                "don't have data",
+                "current match data",
+                "cannot",
+                "only answer",
+                "only analyze",
+                "no data",
+            )
         ), f"Expected out-of-scope refusal, got: {answer_refuse}"
         print("[PASS] 6. POST /api/matches/demo/ask grounded answer & out-of-scope refusal")
 

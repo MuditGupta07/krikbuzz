@@ -12,7 +12,7 @@ A real-time, mobile-first cricket match centre built for the **AccioJob India AI
 
 Krikbuzz Live streams an always-live simulated T20 match (`demo`: IND vs AUS, emitting 1 delivery every 3 seconds forever across match cycles) with zero-gap WebSocket reconnect replay, exact ball-by-ball scorekeeping, over-run predictions with a live podium leaderboard, rate-limited & moderated fan chat with quick cricket reactions, async AI commentary, grounded "Ask the Match" Q&A (with Voice input), and an offline-capable PWA scorecard.
 
-The UI follows the **Stadium Afterdark** design system (`#090D0B` / `#141D18` / `#B6FF5C`, Space Grotesk + Inter with `tabular-nums`, `React.memo` render isolation, capped DOM lists, and GPU-composited animations).
+The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, **Broadcast Light**, **Midnight Gold**), **EN / Hinglish / हिंदी** localization, **Play/Pause Live Commentary** audio, **one-tap Shareable Score Card**, and subtle **Web Audio API Stadium SFX** — all backed by `React.memo` render isolation, capped DOM lists, and GPU-composited animations.
 
 ---
 
@@ -36,8 +36,8 @@ The UI follows the **Stadium Afterdark** design system (`#090D0B` / `#141D18` / 
 | **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out `<1s`, per-client bounded queue (`maxsize=50`), buffer-during-replay handshake |
 | **M4** | Over Predictions & Leaderboard | ✅ Complete | `0-5`, `6-10`, `11+`, `nextOver` locking, DB unique constraint, 10/3/0 auto-scoring, podium leaderboard |
 | **M5** | Moderated Fan Chat | ✅ Complete | Sliding window (`5 msgs / 10s` → `429`), English + Hinglish filter + LLM check (`422`), quick reactions |
-| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Async Groq commentary (gated + deterministic fallback); Gemini intent-routed Ask + numeric guardrail |
-| **M7** | Product Quality & Engineering | ✅ Complete | Mobile-first responsive UI, ARIA/keyboard nav, loading/empty/error states, unit + contract tests |
+| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Active Groq (`openai/gpt-oss-20b` / `120b`) + Gemini (`2.5-flash` / `2.0-flash`); rich-snapshot **Grounded Match Analyst** (`en`/`hinglish`/`hi`) + smart numeric guardrail |
+| **M7** | Product Quality & Engineering | ✅ Complete | 3 themes, EN/Hinglish/हिंदी, Play/Pause audio, Share Score card, Web Audio SFX, ARIA/keyboard nav, GitHub Actions CI, unit + contract tests |
 | **G2** | AI Innings Summary | ✅ Complete | Async 3-highlight banner broadcast via WS (`"type": "innings_summary"`) on innings end |
 | **B1** | Voice "Ask the Match" (Bonus) | ✅ Complete | Web Speech API (`SpeechRecognition`) mic input + optional `speechSynthesis` read-aloud toggle |
 | **B2** | PWA Offline Scorecard (Bonus) | ✅ Complete | `vite-plugin-pwa` manifest + Workbox caching + `localStorage` scorecard cache with `?since=<seq>` catch-up |
@@ -60,7 +60,7 @@ The UI follows the **Stadium Afterdark** design system (`#090D0B` / `#141D18` / 
 | `GET` | `/api/matches/:id/leaderboard` | Public | Ranked users with points & exact picks |
 | `GET` | `/api/matches/:id/chat` | Public | Last 50 chat messages |
 | `POST` | `/api/matches/:id/chat` | Bearer | `{ text }`; `429` above 5/10s, `422` if abusive |
-| `POST` | `/api/matches/:id/ask` | Public | `{ question }` → `{ answer }` grounded in DB stats only |
+| `POST` | `/api/matches/:id/ask` | Public | `{ question, language? }` (`en`\|`hinglish`\|`hi`) → `{ answer }` grounded in rich match snapshot |
 | `POST` | `/api/matches/:id/simulate` | Admin | Publishes a ball through the locked publisher (`403` for `fan`, `401` unauth) |
 
 ---

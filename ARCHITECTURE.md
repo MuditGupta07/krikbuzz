@@ -78,19 +78,20 @@ Each WebSocket client gets its own `asyncio.Queue(maxsize=50)` and dedicated sen
 4. Drain `client.pending`, emitting only ball events with `seq > last_sent_seq` (zero gaps, zero duplicates).
 5. Atomically switch `client.buffering = False` (no `await` between empty check and flag flip) and start the live sender loop.
 
-### C. Anti-Hallucination "Ask the Match" (Intent Router + Numeric Guardrail)
-1. **Intent Routing:** Classifies questions locally (catching obvious out-of-scope prompts like weather, age, pitch report, or predictions immediately) and optionally via Gemini → Groq into strict intents (`top_scorer`, `bowler_stats`, `current_score`, `run_rate`, `wickets`, `over_summary`, `unsupported`).
-2. **Deterministic DB Compute:** Queries PostgreSQL and computes exact batting, bowling, score, run rate, and recent-over stats in Python (`engines/ai_service.py`). Unsupported questions are refused immediately without calling an LLM.
-3. **Numeric Verification Guardrail:** Before returning any LLM-phrased answer, `verify_numbers_grounded()` extracts every integer/decimal token via regex and confirms it exists in the computed source JSON. Any hallucinated number triggers an instant fallback to the deterministic template response.
+### C. Anti-Hallucination "Ask the Match" (Grounded Match Analyst + Smart Numeric Guardrail)
+1. **Rich Deterministic Match Snapshot:** Queries PostgreSQL and builds a complete snapshot (`score`, `overs`, `run_rate`, `extras`, `fours`, `sixes`, full batter & bowler tables with SR/economy/dismissals, `over_by_over` breakdown, `most_expensive_over`, `fall_of_wickets`, and `last_12_balls`).
+2. **Grounded Analyst LLM Prompt:** Accepts `{ question, language }` (`en`, `hinglish`, `hi`) and calls Gemini (`gemini-2.5-flash` → `gemini-2.0-flash`) with Groq (`openai/gpt-oss-120b`) fallback (`8s` budget) to answer nuanced, comparative, and tactical questions in 2–4 crisp sentences while strictly refusing out-of-scope prompts (weather, biography, past tournaments, trivia).
+3. **Smart Numeric Verification Guardrail:** `verify_numbers_grounded()` extracts every integer/decimal token from the LLM output and checks it against the snapshot plus safe derived stats (boundary totals, last-3-over sums, top-2 deltas). Any hallucinated number falls back cleanly to a localized deterministic analyst answer.
 
-### D. Quota Isolation, Active-Listener Gate & Hybrid Moderation
-- **Commentary** uses **Groq** (`2s` timeout, deterministic fallback) and is **active-listener gated**: it only invokes the LLM when `ws_hub.active_client_count(match_id) > 0` or when forced by admin `/simulate`.
-- **Ask & Moderation** use **Gemini** (`8s` / `2s` timeout) so 3-second commentary never starves Q&A or abuse blocking.
+### D. Quota Isolation, Active-Listener Gate & Zero-Cost Localization
+- **Commentary** uses **Groq (`openai/gpt-oss-20b`, 2s timeout) → Gemini fallback → varied deterministic broadcast templates** and is **active-listener gated** (`ws_hub.active_client_count(match_id) > 0` or admin `/simulate`).
+- **Ask & Moderation** use **Gemini (`gemini-2.5-flash` / `gemini-2.0-flash`)** so 3-second commentary never starves Q&A or abuse blocking.
+- **Client-Side Multi-Language & Audio:** WS `"type": "commentary"` stays English-only; `Hinglish` and `हिंदी` ball commentary are synthesized client-side from structured ball JSON (`utils/localization.ts`, zero extra LLM quota). Play/Pause Live Commentary (`speechSynthesis`, cancelling stale queued speech) and Web Audio API Stadium SFX (`4`/`6`/`W`, muted by default, zero MP3 assets) run entirely in the browser.
 - **Moderation** runs a local word-boundary + obfuscation-normalized English & Hinglish profanity filter *before* the LLM, ensuring obvious abuse always returns HTTP `422` even at zero LLM quota. The LLM step fails open on timeout/429 so legitimate chat stays responsive.
 
 ### E. Non-Blocking Compute on 0.1 vCPU & 60fps Frontend Guardrails
 - **Backend:** Password hashing/verification (`bcrypt`, `rounds=10`) runs inside `await asyncio.to_thread(...)` so login/signup bursts never stall WebSocket heartbeats or ball fan-out.
-- **Frontend (Stadium Afterdark):** `React.memo` wraps every panel (`Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel`, `AskPanel`), DOM lists are capped (`60` visible balls, `100` chat messages) with stable keys (`ball.seq`, `msg.id`), animations use only GPU-composited `transform`/`opacity` (≤600ms, honoring `prefers-reduced-motion`), min-heights keep `CLS = 0`, and `backdrop-blur` is restricted to sticky overlays/modals (never stacked on scrolling cards).
+- **Frontend (3-Theme System + CI):** `data-theme` CSS custom properties drive **Stadium Afterdark**, **Broadcast Light**, and **Midnight Gold** with zero re-render cost. `React.memo` wraps every panel (`Scoreboard`, `BallFeed`, `PredictionsPanel`, `Leaderboard`, `ChatPanel`, `AskPanel`), DOM lists are capped (`60` visible balls, `100` chat messages) with stable keys (`ball.seq`, `msg.id`), animations use only GPU-composited `transform`/`opacity` (≤600ms, honoring `prefers-reduced-motion`), min-heights keep `CLS = 0`, and `backdrop-blur` is restricted to sticky overlays/modals (never stacked on scrolling cards). GitHub Actions CI (`.github/workflows/ci.yml`) runs parallel `backend-tests` (`pytest`) and `frontend-build` (`tsc + vite`) jobs on every push/PR to `main`.
 
 ---
 

@@ -15,7 +15,9 @@ async def ask_match(
     db: AsyncSession = Depends(get_db),
 ) -> AskResponse:
     try:
-        result = await answer_match_question(db, match_id, body.question)
+        result = await answer_match_question(
+            db, match_id, body.question, language=body.language
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)

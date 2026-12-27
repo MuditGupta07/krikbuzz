@@ -110,28 +110,29 @@ async def _llm_moderation_check(text: str) -> bool:
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
             if settings.GEMINI_API_KEY:
-                url = (
-                    "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"gemini-2.0-flash:generateContent?key={settings.GEMINI_API_KEY}"
-                )
-                resp = await client.post(
-                    url,
-                    json={
-                        "contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"temperature": 0, "maxOutputTokens": 8},
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    verdict = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
-                        .strip()
-                        .upper()
+                for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+                    url = (
+                        "https://generativelanguage.googleapis.com/v1beta/models/"
+                        f"{model}:generateContent?key={settings.GEMINI_API_KEY}"
                     )
-                    return verdict.startswith("BLOCK")
+                    resp = await client.post(
+                        url,
+                        json={
+                            "contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"temperature": 0, "maxOutputTokens": 8},
+                        },
+                    )
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        verdict = (
+                            data.get("candidates", [{}])[0]
+                            .get("content", {})
+                            .get("parts", [{}])[0]
+                            .get("text", "")
+                            .strip()
+                            .upper()
+                        )
+                        return verdict.startswith("BLOCK")
                 return False
 
             if settings.GROQ_API_KEY:
@@ -139,10 +140,10 @@ async def _llm_moderation_check(text: str) -> bool:
                     "https://api.groq.com/openai/v1/chat/completions",
                     headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
                     json={
-                        "model": "llama-3.1-8b-instant",
+                        "model": "openai/gpt-oss-20b",
                         "messages": [{"role": "user", "content": prompt}],
                         "temperature": 0,
-                        "max_tokens": 8,
+                        "max_tokens": 16,
                     },
                 )
                 if resp.status_code == 200:

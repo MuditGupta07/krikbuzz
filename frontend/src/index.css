@@ -1,15 +1,101 @@
 @import "tailwindcss";
 
-@theme {
-  --color-stadium-bg: #090d0b;
-  --color-stadium-bg-alt: #101713;
-  --color-stadium-card: #141d18;
-  --color-stadium-border: #26332b;
-  --color-stadium-accent: #b6ff5c;
-  --color-stadium-secondary: #36d99a;
-  --color-stadium-text: #f4f7f4;
-  --color-stadium-muted: #929f96;
-  --color-stadium-danger: #ff5c68;
+/* 3-Theme CSS Custom Properties (Stadium Afterdark / Broadcast Light / Midnight Gold) */
+:root,
+[data-theme="afterdark"] {
+  --kb-bg: #090d0b;
+  --kb-bg-alt: #101713;
+  --kb-card: #141d18;
+  --kb-elevated: #1b2620;
+  --kb-border: #26332b;
+  --kb-accent: #b6ff5c;
+  --kb-accent-fg: #090d0b;
+  --kb-secondary: #36d99a;
+  --kb-secondary-fg: #090d0b;
+  --kb-text: #f4f7f4;
+  --kb-muted: #929f96;
+  --kb-danger: #ff5c68;
+  --kb-overlay: rgba(9, 13, 11, 0.9);
+  --kb-glow: radial-gradient(
+    ellipse 80% 38% at 50% -10%,
+    rgba(182, 255, 92, 0.12),
+    rgba(54, 217, 154, 0.04) 42%,
+    transparent 72%
+  );
+  --kb-warning-bg: rgba(251, 191, 36, 0.12);
+  --kb-warning-border: rgba(251, 191, 36, 0.4);
+  --kb-warning-text: #fde68a;
+  --kb-warning-fg: #fef3c7;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --kb-bg: #f8fafc;
+  --kb-bg-alt: #f1f5f9;
+  --kb-card: #ffffff;
+  --kb-elevated: #e2e8f0;
+  --kb-border: #cbd5e1;
+  --kb-accent: #059669;
+  --kb-accent-fg: #ffffff;
+  --kb-secondary: #0284c7;
+  --kb-secondary-fg: #ffffff;
+  --kb-text: #0f172a;
+  --kb-muted: #475569;
+  --kb-danger: #e11d48;
+  --kb-overlay: rgba(248, 250, 252, 0.92);
+  --kb-glow: radial-gradient(
+    ellipse 80% 36% at 50% -10%,
+    rgba(5, 150, 105, 0.1),
+    rgba(2, 132, 199, 0.04) 44%,
+    transparent 72%
+  );
+  --kb-warning-bg: #fffbeb;
+  --kb-warning-border: #f59e0b;
+  --kb-warning-text: #92400e;
+  --kb-warning-fg: #78350f;
+  color-scheme: light;
+}
+
+[data-theme="midnight"] {
+  --kb-bg: #050505;
+  --kb-bg-alt: #0b0d12;
+  --kb-card: #111318;
+  --kb-elevated: #1b1f27;
+  --kb-border: #272c38;
+  --kb-accent: #ffd700;
+  --kb-accent-fg: #050505;
+  --kb-secondary: #00e5ff;
+  --kb-secondary-fg: #050505;
+  --kb-text: #f8fafc;
+  --kb-muted: #94a3b8;
+  --kb-danger: #ff4d6d;
+  --kb-overlay: rgba(5, 5, 5, 0.92);
+  --kb-glow: radial-gradient(
+    ellipse 80% 38% at 50% -10%,
+    rgba(255, 215, 0, 0.11),
+    rgba(0, 229, 255, 0.05) 45%,
+    transparent 72%
+  );
+  --kb-warning-bg: rgba(255, 215, 0, 0.12);
+  --kb-warning-border: rgba(255, 215, 0, 0.4);
+  --kb-warning-text: #ffe566;
+  --kb-warning-fg: #fff7cc;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-kb-bg: var(--kb-bg);
+  --color-kb-bg-alt: var(--kb-bg-alt);
+  --color-kb-card: var(--kb-card);
+  --color-kb-elevated: var(--kb-elevated);
+  --color-kb-border: var(--kb-border);
+  --color-kb-accent: var(--kb-accent);
+  --color-kb-accent-fg: var(--kb-accent-fg);
+  --color-kb-secondary: var(--kb-secondary);
+  --color-kb-secondary-fg: var(--kb-secondary-fg);
+  --color-kb-text: var(--kb-text);
+  --color-kb-muted: var(--kb-muted);
+  --color-kb-danger: var(--kb-danger);
 
   --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -18,16 +104,16 @@
 @layer base {
   html,
   body {
-    background-color: #090d0b;
-    color: #f4f7f4;
+    background-color: var(--kb-bg);
+    color: var(--kb-text);
     font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
     overflow-x: hidden;
   }
 
   body {
     background-image:
-      radial-gradient(ellipse 80% 38% at 50% -10%, rgba(182, 255, 92, 0.12), rgba(54, 217, 154, 0.04) 42%, transparent 72%),
-      linear-gradient(180deg, #090d0b 0%, #101713 55%, #090d0b 100%);
+      var(--kb-glow),
+      linear-gradient(180deg, var(--kb-bg) 0%, var(--kb-bg-alt) 55%, var(--kb-bg) 100%);
     background-attachment: fixed;
     min-height: 100vh;
   }
@@ -40,11 +126,21 @@
   }
 }
 
-/* Reusable Stadium Afterdark surface (no heavy shadows, no stacked blur) */
+/* Reusable surface (no heavy shadows, no stacked blur) */
 .stadium-card {
-  background-color: #141d18;
-  border: 1px solid #26332b;
+  background-color: var(--kb-card);
+  border: 1px solid var(--kb-border);
   border-radius: 14px;
+}
+
+.kb-overlay {
+  background-color: var(--kb-overlay);
+}
+
+.kb-warning-box {
+  background-color: var(--kb-warning-bg);
+  border: 1px solid var(--kb-warning-border);
+  color: var(--kb-warning-text);
 }
 
 /* GPU-composited animations ONLY (transform + opacity, <= 600ms) */
@@ -117,10 +213,10 @@
   animation: kb-live-pulse 1.4s ease-in-out infinite;
 }
 
-/* Compact dark scrollbars */
+/* Compact scrollbars */
 .stadium-scroll {
   scrollbar-width: thin;
-  scrollbar-color: #26332b transparent;
+  scrollbar-color: var(--kb-border) transparent;
 }
 .stadium-scroll::-webkit-scrollbar {
   width: 6px;
@@ -130,7 +226,7 @@
   background: transparent;
 }
 .stadium-scroll::-webkit-scrollbar-thumb {
-  background-color: #26332b;
+  background-color: var(--kb-border);
   border-radius: 9999px;
 }
 

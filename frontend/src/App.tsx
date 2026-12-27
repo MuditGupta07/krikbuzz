@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, simulateBall } from "./api/client";
 import { AskPanel } from "./components/AskPanel";
 import { AuthModal } from "./components/AuthModal";
@@ -10,7 +10,10 @@ import { PredictionsPanel } from "./components/PredictionsPanel";
 import { Scoreboard } from "./components/Scoreboard";
 import { useAuth } from "./hooks/useAuth";
 import { useMatchStream } from "./hooks/useMatchStream";
+import { usePreferences } from "./hooks/usePreferences";
 import type { AppTab } from "./types";
+import { getLocalizedCommentary } from "./utils/localization";
+import { playBallEventSfx } from "./utils/stadiumAudio";
 
 const MATCH_ID = "demo";
 
@@ -23,7 +26,7 @@ const MOBILE_NAV: { id: AppTab; label: string }[] = [
 ];
 
 function NavIcon({ id, active }: { id: AppTab; active: boolean }) {
-  const cls = `h-5 w-5 ${active ? "text-[#B6FF5C]" : "text-[#929F96]"}`;
+  const cls = `h-5 w-5 ${active ? "text-kb-accent" : "text-kb-muted"}`;
   switch (id) {
     case "match":
       return (
@@ -71,11 +74,15 @@ function NavIcon({ id, active }: { id: AppTab; active: boolean }) {
 export default function App() {
   const { token, user, login, signup, logout } = useAuth();
   const stream = useMatchStream(MATCH_ID);
+  const prefs = usePreferences();
 
   const [authOpen, setAuthOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>("match");
   const [simulating, setSimulating] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
+
+  const lastPlayedSfxSeqRef = useRef<number | null>(null);
+  const lastSpokenSeqRef = useRef<number | null>(null);
 
   const openAuth = useCallback(() => setAuthOpen(true), []);
   const closeAuth = useCallback(() => setAuthOpen(false), []);
@@ -103,6 +110,40 @@ export default function App() {
 
   const latestBall = stream.balls[0];
 
+  // Trigger subtle stadium SFX on live 4 / 6 / W deliveries (skip historical replay)
+  useEffect(() => {
+    if (!latestBall) return;
+    if (lastPlayedSfxSeqRef.current === null) {
+      lastPlayedSfxSeqRef.current = latestBall.seq;
+      return;
+    }
+    if (latestBall.seq <= lastPlayedSfxSeqRef.current) return;
+    lastPlayedSfxSeqRef.current = latestBall.seq;
+    if (prefs.sfxEnabled && stream.connectionStatus === "connected") {
+      playBallEventSfx(latestBall);
+    }
+  }, [latestBall, prefs.sfxEnabled, stream.connectionStatus]);
+
+  // Live Commentary Play/Pause (auto-speaks incoming commentary; cancels stale speech)
+  useEffect(() => {
+    if (!prefs.commentaryPlaying || !latestBall) return;
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const text = getLocalizedCommentary(latestBall, prefs.language);
+    if (!text) return;
+    if (lastSpokenSeqRef.current === latestBall.seq) return;
+    lastSpokenSeqRef.current = latestBall.seq;
+
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = prefs.language === "hi" ? "hi-IN" : "en-IN";
+      utterance.rate = 1.05;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // Ignore synthesis errors
+    }
+  }, [latestBall, prefs.commentaryPlaying, prefs.language]);
+
   const currentOverBalls = useMemo(() => {
     if (!latestBall) return [];
     return stream.balls.filter(
@@ -126,11 +167,17 @@ export default function App() {
   }, [stream.balls, latestBall, stream.match]);
 
   return (
-    <div className="min-h-screen overflow-x-hidden text-[#F4F7F4]">
+    <div className="min-h-screen overflow-x-hidden text-kb-text">
       <Header
         match={stream.match}
         connectionStatus={stream.connectionStatus}
         user={user}
+        theme={prefs.theme}
+        onCycleTheme={prefs.cycleTheme}
+        language={prefs.language}
+        onChangeLanguage={prefs.setLanguage}
+        sfxEnabled={prefs.sfxEnabled}
+        onToggleSfx={prefs.toggleSfx}
         onOpenAuth={openAuth}
         onLogout={logout}
         onSimulate={handleSimulate}
@@ -142,10 +189,10 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-xs font-medium text-amber-200"
+            className="kb-warning-box flex flex-wrap items-center justify-between gap-2 rounded-xl px-4 py-2 text-xs font-medium"
           >
             <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
+              <span className="h-2 w-2 rounded-full bg-current" aria-hidden="true" />
               <span>
                 Offline — showing cached scorecard
                 {!stream.hasCachedData ? " (no cached deliveries yet)" : ""}. Will auto-sync on reconnect.
@@ -157,13 +204,13 @@ export default function App() {
         {stream.initialError && !stream.isOffline && (
           <div
             role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FF5C68]/40 bg-[#FF5C68]/10 px-4 py-2.5 text-xs text-[#FF5C68]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-kb-danger/40 bg-kb-danger/10 px-4 py-2.5 text-xs text-kb-danger"
           >
             <span>Failed to load initial match state: {stream.initialError}</span>
             <button
               type="button"
               onClick={handleRetry}
-              className="rounded-lg border border-[#FF5C68]/40 bg-[#FF5C68]/15 px-2.5 py-1 font-semibold text-[#F4F7F4] hover:opacity-90"
+              className="rounded-lg border border-kb-danger/40 bg-kb-danger/15 px-2.5 py-1 font-semibold text-kb-text hover:opacity-90"
             >
               Retry
             </button>
@@ -173,13 +220,13 @@ export default function App() {
         {adminError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-xs text-amber-200"
+            className="kb-warning-box flex items-center justify-between gap-2 rounded-xl px-4 py-2 text-xs"
           >
             <span>Simulate failed: {adminError}</span>
             <button
               type="button"
               onClick={() => setAdminError(null)}
-              className="font-semibold hover:text-white"
+              className="font-semibold hover:opacity-80"
               aria-label="Dismiss error"
             >
               Dismiss
@@ -188,12 +235,15 @@ export default function App() {
         )}
 
         {/* Mobile compact sticky Scoreboard */}
-        <div className="sticky top-14 z-20 -mx-3 bg-[#090D0B]/92 px-3 pb-2 pt-1 backdrop-blur-md lg:hidden">
+        <div className="kb-overlay sticky top-14 z-20 -mx-3 px-3 pb-2 pt-1 backdrop-blur-md lg:hidden">
           <Scoreboard
             match={stream.match}
             latestBall={latestBall}
             currentOverBalls={currentOverBalls}
             loading={stream.initialLoading}
+            language={prefs.language}
+            commentaryPlaying={prefs.commentaryPlaying}
+            onToggleCommentary={prefs.toggleCommentary}
             inningsSummary={stream.inningsSummary}
             onDismissSummary={stream.dismissInningsSummary}
           />
@@ -210,7 +260,11 @@ export default function App() {
               activeTab === "match" ? "block" : "hidden"
             } lg:col-span-4 lg:block xl:col-span-3`}
           >
-            <BallFeed balls={stream.balls} loading={stream.initialLoading} />
+            <BallFeed
+              balls={stream.balls}
+              loading={stream.initialLoading}
+              language={prefs.language}
+            />
           </div>
 
           {/* CENTER COLUMN (Desktop): Hero Scoreboard + Live Chat | MOBILE: Chat tab */}
@@ -221,6 +275,9 @@ export default function App() {
                 latestBall={latestBall}
                 currentOverBalls={currentOverBalls}
                 loading={stream.initialLoading}
+                language={prefs.language}
+                commentaryPlaying={prefs.commentaryPlaying}
+                onToggleCommentary={prefs.toggleCommentary}
                 inningsSummary={stream.inningsSummary}
                 onDismissSummary={stream.dismissInningsSummary}
               />
@@ -281,7 +338,7 @@ export default function App() {
               aria-labelledby="tab-ask"
               className={`${activeTab === "ask" ? "block" : "hidden"} lg:block`}
             >
-              <AskPanel matchId={MATCH_ID} />
+              <AskPanel matchId={MATCH_ID} language={prefs.language} />
             </div>
           </div>
         </div>
@@ -291,7 +348,7 @@ export default function App() {
       <nav
         aria-label="Match centre navigation"
         role="tablist"
-        className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[#26332B] bg-[#090D0B]/95 px-1.5 pt-1.5 backdrop-blur-md lg:hidden"
+        className="kb-overlay pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-kb-border px-1.5 pt-1.5 backdrop-blur-md lg:hidden"
       >
         <div className="mx-auto grid max-w-lg grid-cols-5 gap-1">
           {MOBILE_NAV.map((tab) => {
@@ -305,18 +362,18 @@ export default function App() {
                 aria-selected={active}
                 aria-controls={`panel-${tab.id}`}
                 onClick={() => setActiveTab(tab.id)}
-                className="relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-colors hover:bg-[#141D18]"
+                className="relative flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-colors hover:bg-kb-card"
               >
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute top-0 h-0.5 w-8 rounded-full bg-[#B6FF5C]"
+                    className="absolute top-0 h-0.5 w-8 rounded-full bg-kb-accent"
                   />
                 )}
                 <NavIcon id={tab.id} active={active} />
                 <span
                   className={`text-[10px] font-semibold tracking-wide ${
-                    active ? "text-[#B6FF5C]" : "text-[#929F96]"
+                    active ? "text-kb-accent" : "text-kb-muted"
                   }`}
                 >
                   {tab.label}

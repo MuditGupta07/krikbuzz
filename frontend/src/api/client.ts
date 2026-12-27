@@ -3,6 +3,7 @@ import type {
   AuthResponse,
   BallEvent,
   ChatMessage,
+  LanguageCode,
   LeaderboardEntry,
   MatchSummary,
   PredictionBucket,
@@ -139,13 +140,14 @@ export function postChat(
 
 export function askMatch(
   matchId: string,
-  question: string
+  question: string,
+  language: LanguageCode = "en"
 ): Promise<AskResponse> {
   return request<AskResponse>(
     `/api/matches/${encodeURIComponent(matchId)}/ask`,
     {
       method: "POST",
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, language }),
     }
   );
 }
