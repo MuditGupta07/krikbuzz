@@ -581,6 +581,8 @@ async def publish_ball(
                 payload,
                 force_llm=force_commentary_llm,
                 session_factory=factory,
+                over_completed=result.over_completed,
+                innings_completed=result.innings_completed,
             )
         )
         if completed_innings_info is not None:

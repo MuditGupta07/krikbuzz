@@ -31,8 +31,11 @@
                   ▼                                          ▼
 ┌────────────────────────────────────┐     ┌───────────────────────────────────┐
 │ Supabase PostgreSQL (Singapore)    │     │ Isolated LLM Services             │
-│ users, matches, balls (20k window),│     │ - Commentary: Groq (2s) → Fallback│
-│ predictions, chat_messages         │     │ - Ask/Mod: Gemini (8s/2s)→Local   │
+│ users, matches, balls (20k window),│     │ - Commentary: gemini-3.1-flash-   │
+│ predictions, chat_messages         │     │   lite (1 batched call / over)    │
+│                                    │     │ - Ask/Summary: gpt-oss-120b →     │
+│                                    │     │   gemini-3.1-flash-lite           │
+│                                    │     │ - Mod: Local → gpt-oss-20b        │
 └────────────────────────────────────┘     └───────────────────────────────────┘
 ```
 
@@ -80,16 +83,17 @@ Each WebSocket client gets its own `asyncio.Queue(maxsize=50)` and dedicated sen
 
 ### C. Anti-Hallucination "Ask the Match" (Grounded Match Analyst + Smart Numeric Guardrail)
 1. **Rich Deterministic Match Snapshot:** Queries PostgreSQL and builds a complete snapshot (`score`, `overs`, `run_rate`, `extras`, `fours`, `sixes`, full batter & bowler tables with SR/economy/dismissals, `over_by_over` breakdown, `most_expensive_over`, `fall_of_wickets`, and `last_12_balls`).
-2. **Grounded Analyst LLM Prompt:** Accepts `{ question, language }` (`en`, `hinglish`, `hi`) and calls Gemini (`gemini-2.5-flash` → `gemini-2.0-flash`) with Groq (`openai/gpt-oss-120b`) fallback (`8s` budget) to answer nuanced, comparative, and tactical questions in 2–4 crisp sentences while strictly refusing out-of-scope prompts (weather, biography, past tournaments, trivia).
+2. **Grounded Analyst LLM Prompt:** Accepts `{ question, language }` (`en`, `hinglish`, `hi`) and calls **Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`)** primary with **`gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`)** fallback to answer nuanced, comparative, and tactical questions in 2–4 crisp sentences while strictly refusing out-of-scope prompts (weather, biography, past tournaments, trivia) and unknown players.
 3. **Smart Numeric Verification Guardrail:** `verify_numbers_grounded()` extracts every integer/decimal token from the LLM output and checks it against the snapshot plus safe derived stats (boundary totals, last-3-over sums, top-2 deltas). Any hallucinated number falls back cleanly to a localized deterministic analyst answer.
 
-### D. Quota Isolation, Active-Listener Gate & Zero-Cost Localization
-- **Commentary** uses **Groq (`openai/gpt-oss-20b`, `reasoning_effort="low"`, `max_completion_tokens=300`) → Gemini fallback → varied deterministic broadcast templates** and is **active-listener gated** (`ws_hub.active_client_count(match_id) > 0` or admin `/simulate`).
-- **Ask (Grounded Match Analyst) & Moderation** use **Gemini (`gemini-2.5-flash` / `gemini-2.0-flash`)** with Groq (`openai/gpt-oss-120b`, `max_completion_tokens=600` / `256`) fallback, warning-level error logging, whole-word out-of-scope regexes, external-player refusal, and single-player deterministic fallbacks.
+### D. Quota Isolation, Batched Commentary & 429 Circuit Breaker
+- **Commentary (Batched per Over):** Immediately broadcasts a deterministic broadcast template on every ball (never blocks delivery), buffers balls per match, and upgrades them in-place at over/innings end via **1 batched `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) JSON call** (`{ "<seq>": "<line>" }`), guarded by the active-listener gate (`ws_hub.active_client_count(match_id) > 0` or admin `/simulate`) and per-ball numeric verification (`verify_numbers_grounded()`). Malformed JSON logs a warning and keeps templates intact.
+- **Ask & Innings Summary:** Primary **Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`)** → **`gemini-3.1-flash-lite`** fallback, with whole-word out-of-scope regexes, external-player refusal, and single-player deterministic fallbacks.
+- **Moderation:** Local word-boundary + obfuscation-normalized **EN / Hinglish / Devanagari** profanity filter first (allowing benign names/words like `"Shitij"`, `"lauded"`, `"MC Dhoni"` while blocking spaced/obfuscated slurs), followed by **Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`)** fail-open check.
+- **429 Circuit Breaker:** Per-model cooldown honors the `Retry-After` response header (or defaults to **5 minutes**), logging **once** per cooldown window and skipping HTTP calls only for the affected model so other models keep serving.
 - **Full Scorecard & Live Crease Bar:** `compute_crease_state()` deterministically reconstructs `striker`, `non_striker`, `yet_to_bat`, and dismissed batters from persisted deliveries (swapping strike on odd physical runs and over ends). Innings 2 ends immediately when `runs > target`, recording `match_result`. Exposed via `GET /api/matches/:id`, `GET /api/matches/:id/scorecard`, and live `"type": "scorecard"` WS events.
 - **Capped First-Load Replay & Production Guard:** Fresh loads (`since=0` or omitted) replay at most the last 100 balls over WS / 150 balls over REST to prevent history floods. Production startups (`RENDER=true` or `ENV=production`) refuse to boot with the default placeholder `JWT_SECRET`.
 - **Client-Side Multi-Language & Audio:** WS `"type": "commentary"` stays English-only; `Hinglish` and `हिंदी` ball commentary are synthesized client-side from structured ball JSON (`utils/localization.ts`, zero extra LLM quota). Play/Pause Live Commentary (`speechSynthesis`, cancelling stale queued speech) and Web Audio API Stadium SFX (`4`/`6`/`W`, muted by default, zero MP3 assets) run entirely in the browser.
-- **Moderation** runs a local word-boundary + obfuscation-normalized English & Hinglish profanity filter *before* the LLM, ensuring obvious abuse always returns HTTP `422` even at zero LLM quota. The LLM step fails open on timeout/429 so legitimate chat stays responsive.
 
 ### E. Non-Blocking Compute on 0.1 vCPU & 60fps Frontend Guardrails
 - **Backend:** Password hashing/verification (`bcrypt`, `rounds=10`) runs inside `await asyncio.to_thread(...)` so login/signup bursts never stall WebSocket heartbeats or ball fan-out.

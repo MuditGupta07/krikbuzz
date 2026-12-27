@@ -20,9 +20,13 @@
 - **Decision:** Route all ball creation (simulator + `/simulate`) through one `asyncio.Lock` per match, and give each WebSocket client an `asyncio.Queue(maxsize=50)` with its own sender task.
 - **Why:** Prevents `seq` collisions between simulator and admin calls, and prevents one slow mobile connection from stalling the other 49 clients (which `asyncio.gather` would do).
 
-### ADR-05: Isolated LLM Quotas + Intent Router + Local Hinglish Moderation
-- **Decision:** Separate providers/models for Commentary (**Groq**, active-listener gated, 2s timeout) vs. Ask/Moderation (**Gemini**, 8s timeout for Ask, 2s for Moderation), backed by deterministic fallbacks.
-- **Why:** Prevents 3-second commentary from starving Ask or Moderation quotas. Using an Intent Router + numeric regex guardrail guarantees "Ask the Match" never invents stats. Running a local English + Hinglish filter first guarantees `422` abuse blocking even at zero LLM quota.
+### ADR-05: Isolated LLM Quotas, Batched Commentary & 429 Circuit Breaker
+- **Decision:**
+  - **Commentary:** Immediately broadcast a deterministic template on every ball; buffer deliveries per match and upgrade them in-place via **1 batched `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) JSON call per over/innings**, guarded by the active-listener gate and per-ball numeric verification.
+  - **Ask & Innings Summary:** Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) primary → `gemini-3.1-flash-lite` fallback.
+  - **Moderation:** Local EN/Hinglish/Devanagari filter first → Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`), fail-open on errors.
+  - **429 Circuit Breaker:** Per-model cooldown honoring `Retry-After` (or 5-minute default), logged once per window.
+- **Why:** Cuts per-over commentary quota usage by ~6x, prevents commentary volume from starving Ask/Moderation, guarantees zero hallucinated stats via per-ball numeric verification, and guarantees `422` abuse blocking even at zero LLM quota.
 
 ### ADR-06: Prediction Window (`nextOver`) & Bonus Prioritization
 - **Decision:** Expose `nextOver` in match state, accept predictions only for that next unstarted over (~18s window), and display the countdown clearly in the UI. Ship **Voice "Ask the Match"** first to lock in the +30 bonus; add **Offline PWA** only after all 100 mandatory points and the 50-client live test pass.
@@ -39,7 +43,7 @@
 
 ### ADR-08: Grounded Match Analyst, Zero-Cost Client Localization, Web Audio SFX & CI
 - **Decision:**
-  - Upgrade **Ask the Match** from a 6-intent classifier to a **Grounded Match Analyst** using a rich DB match snapshot (batters, bowlers, over-by-over breakdown, most expensive over, fall of wickets, last 12 balls), active free-tier model IDs (Groq `openai/gpt-oss-20b` for commentary, `openai/gpt-oss-120b` for Ask fallback, Gemini `gemini-2.5-flash` / `gemini-2.0-flash`), and a smart numeric guardrail allowing safe derived sums/differences while rejecting hallucinated stats.
+  - Upgrade **Ask the Match** from a 6-intent classifier to a **Grounded Match Analyst** using a rich DB match snapshot (batters, bowlers, over-by-over breakdown, most expensive over, fall of wickets, last 12 balls), routed to **Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) → `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) fallback**, with batched end-of-over commentary on `gemini-3.1-flash-lite`, moderation on local EN/Hinglish/Devanagari → `openai/gpt-oss-20b`, per-model 429 cooldowns (`Retry-After` or 5 min), and a smart numeric guardrail allowing safe derived sums/differences while rejecting hallucinated stats.
   - Keep WS `"type": "commentary"` in English and render `Hinglish` / `हिंदी` ball commentary **client-side** from structured ball JSON (`utils/localization.ts`) so language switching burns zero extra LLM quota.
   - Synthesize subtle boundary/maximum/wicket cues via the native **Web Audio API** (`utils/stadiumAudio.ts`, muted by default, zero MP3 assets) and enforce live commentary **Play/Pause** (paused by default to respect autoplay policies).
   - Support 3 WCAG-compliant CSS-variable themes (`afterdark`, `light`, `midnight`) toggled via `data-theme` on `<html>`, and automate `pytest` + `tsc/vite build` in `.github/workflows/ci.yml`.

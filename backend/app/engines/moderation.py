@@ -3,6 +3,11 @@ import re
 import httpx
 
 from app.config import get_settings
+from app.engines.ai_service import (
+    GROQ_MODERATION_MODEL,
+    is_model_on_cooldown,
+    mark_model_rate_limited,
+)
 
 logger = logging.getLogger("krikbuzz.moderation")
 
@@ -198,9 +203,13 @@ def is_locally_abusive(text: str) -> bool:
 async def _llm_moderation_check(text: str) -> bool:
     """
     Fast async LLM moderation check (2s timeout).
-    Returns True if abusive, False if safe or if provider is unavailable (fail-open).
+    Uses Groq openai/gpt-oss-20b ONLY (local filter runs first).
+    Returns True if abusive, False if safe or if provider is unavailable/cooled down (fail-open).
     """
     settings = get_settings()
+    if not settings.GROQ_API_KEY or is_model_on_cooldown(GROQ_MODERATION_MODEL):
+        return False
+
     prompt = (
         "You are a cricket fan chat moderator. Classify whether the following message "
         "contains abuse, hate speech, harassment, threats, or profanity in English, Hinglish, or Hindi. "
@@ -211,71 +220,42 @@ async def _llm_moderation_check(text: str) -> bool:
 
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
-            if settings.GEMINI_API_KEY:
-                for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
-                    url = (
-                        "https://generativelanguage.googleapis.com/v1beta/models/"
-                        f"{model}:generateContent?key={settings.GEMINI_API_KEY}"
-                    )
-                    resp = await client.post(
-                        url,
-                        json={
-                            "contents": [{"parts": [{"text": prompt}]}],
-                            "generationConfig": {"temperature": 0, "maxOutputTokens": 16},
-                        },
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        verdict = (
-                            data.get("candidates", [{}])[0]
-                            .get("content", {})
-                            .get("parts", [{}])[0]
-                            .get("text", "")
-                            .strip()
-                            .upper()
-                        )
-                        return verdict.startswith("BLOCK")
-                    logger.warning(
-                        "Gemini moderation (%s) returned HTTP %s: %s",
-                        model,
-                        resp.status_code,
-                        resp.text[:200],
-                    )
-                return False
-
-            if settings.GROQ_API_KEY:
-                resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
-                    json={
-                        "model": "openai/gpt-oss-20b",
-                        "messages": [{"role": "user", "content": prompt}],
-                        "temperature": 0,
-                        "reasoning_effort": "low",
-                        "max_completion_tokens": 256,
-                    },
-                )
-                if resp.status_code == 200:
-                    data = resp.json()
-                    verdict = (
-                        data.get("choices", [{}])[0]
-                        .get("message", {})
-                        .get("content", "")
-                        .strip()
-                        .upper()
-                    )
-                    return verdict.startswith("BLOCK")
-                logger.warning(
-                    "Groq moderation returned HTTP %s: %s",
-                    resp.status_code,
-                    resp.text[:200],
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
+                json={
+                    "model": GROQ_MODERATION_MODEL,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0,
+                    "reasoning_effort": "low",
+                    "max_completion_tokens": 256,
+                },
+            )
+            if resp.status_code == 429:
+                mark_model_rate_limited(
+                    GROQ_MODERATION_MODEL, resp.headers.get("retry-after")
                 )
                 return False
+            if resp.status_code == 200:
+                data = resp.json()
+                verdict = (
+                    data.get("choices", [{}])[0]
+                    .get("message", {})
+                    .get("content", "")
+                    .strip()
+                    .upper()
+                )
+                return verdict.startswith("BLOCK")
+            logger.warning(
+                "Groq moderation (%s) returned HTTP %s: %s",
+                GROQ_MODERATION_MODEL,
+                resp.status_code,
+                resp.text[:200],
+            )
+            return False
     except Exception as exc:
         logger.warning("LLM moderation check failed (failing open): %s", exc)
         return False
-
-    return False
 
 
 async def check_moderation(text: str) -> tuple[bool, str | None]:
@@ -284,7 +264,7 @@ async def check_moderation(text: str) -> tuple[bool, str | None]:
         return False, "Message blocked by moderation filter"
 
     settings = get_settings()
-    if settings.GEMINI_API_KEY or settings.GROQ_API_KEY:
+    if settings.GROQ_API_KEY:
         if await _llm_moderation_check(text):
             return False, "Message blocked by moderation filter"
 

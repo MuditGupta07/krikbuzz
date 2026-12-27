@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import time
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -19,10 +20,83 @@ logger = logging.getLogger("krikbuzz.ai")
 
 LanguageCode = Literal["en", "hinglish", "hi"]
 
-# Active free-tier models
-GROQ_COMMENTARY_MODEL = "openai/gpt-oss-20b"
+# Active model routing
+GEMINI_FLASH_LITE_MODEL = "gemini-3.1-flash-lite"
+GROQ_MODERATION_MODEL = "openai/gpt-oss-20b"
 GROQ_ANALYST_MODEL = "openai/gpt-oss-120b"
-GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash")
+DEFAULT_429_COOLDOWN_SECONDS = 300.0  # 5 minutes
+
+# Per-model 429 cooldown expirations (monotonic seconds)
+_model_cooldowns: dict[str, float] = {}
+# Per-match over buffer for batched end-of-over commentary
+_over_commentary_buffers: dict[str, list[dict[str, Any]]] = defaultdict(list)
+
+
+def is_model_on_cooldown(model: str) -> bool:
+    expires_at = _model_cooldowns.get(model, 0.0)
+    if expires_at <= 0.0:
+        return False
+    if time.monotonic() < expires_at:
+        return True
+    _model_cooldowns.pop(model, None)
+    return False
+
+
+def _parse_retry_after(value: str | None) -> float:
+    if not value:
+        return DEFAULT_429_COOLDOWN_SECONDS
+    try:
+        parsed = float(value.strip())
+        if parsed > 0:
+            return parsed
+    except ValueError:
+        pass
+    return DEFAULT_429_COOLDOWN_SECONDS
+
+
+def mark_model_rate_limited(model: str, retry_after: str | None = None) -> float:
+    """Cool down ONLY the given model on HTTP 429 and log once."""
+    cooldown = _parse_retry_after(retry_after)
+    already_cooling = is_model_on_cooldown(model)
+    _model_cooldowns[model] = time.monotonic() + cooldown
+    if not already_cooling:
+        logger.warning(
+            "Model %s returned 429; cooling down for %.0fs", model, cooldown
+        )
+    return cooldown
+
+
+def reset_cooldowns() -> None:
+    _model_cooldowns.clear()
+
+
+def reset_over_buffers(match_id: str | None = None) -> None:
+    if match_id is None:
+        _over_commentary_buffers.clear()
+    else:
+        _over_commentary_buffers.pop(match_id, None)
+
+
+def _parse_json_object(raw: str) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else None
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(cleaned[start : end + 1])
+                return parsed if isinstance(parsed, dict) else None
+            except json.JSONDecodeError:
+                return None
+    return None
 
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 
@@ -279,11 +353,11 @@ def build_deterministic_commentary(ball: dict[str, Any]) -> str:
 async def _call_groq_text(
     prompt: str,
     timeout: float,
-    max_completion_tokens: int = 300,
-    model: str = GROQ_COMMENTARY_MODEL,
+    max_completion_tokens: int = 600,
+    model: str = GROQ_ANALYST_MODEL,
 ) -> str | None:
     settings = get_settings()
-    if not settings.GROQ_API_KEY:
+    if not settings.GROQ_API_KEY or is_model_on_cooldown(model):
         return None
     payload: dict[str, Any] = {
         "model": model,
@@ -301,6 +375,9 @@ async def _call_groq_text(
                 headers={"Authorization": f"Bearer {settings.GROQ_API_KEY}"},
                 json=payload,
             )
+            if resp.status_code == 429:
+                mark_model_rate_limited(model, resp.headers.get("retry-after"))
+                return None
             if resp.status_code != 200:
                 logger.warning(
                     "Groq (%s) returned HTTP %s: %s",
@@ -327,101 +404,64 @@ async def _call_groq_text(
 async def _call_gemini_text(
     prompt: str,
     timeout: float,
-    max_tokens: int = 300,
+    max_tokens: int = 1024,
     system_instruction: str | None = None,
+    model: str = GEMINI_FLASH_LITE_MODEL,
 ) -> str | None:
     settings = get_settings()
-    if not settings.GEMINI_API_KEY:
+    if not settings.GEMINI_API_KEY or is_model_on_cooldown(model):
         return None
     body: dict[str, Any] = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": max_tokens},
+        "generationConfig": {
+            "temperature": 0.2,
+            "maxOutputTokens": max_tokens,
+            "thinkingConfig": {"thinkingLevel": "minimal"},
+        },
     }
     if system_instruction:
         body["systemInstruction"] = {"parts": [{"text": system_instruction}]}
 
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for model in GEMINI_MODELS:
-                url = (
-                    "https://generativelanguage.googleapis.com/v1beta/models/"
-                    f"{model}:generateContent?key={settings.GEMINI_API_KEY}"
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent?key={settings.GEMINI_API_KEY}"
+            )
+            resp = await client.post(url, json=body)
+            if resp.status_code == 429:
+                mark_model_rate_limited(model, resp.headers.get("retry-after"))
+                return None
+            if resp.status_code != 200:
+                logger.warning(
+                    "Gemini (%s) returned HTTP %s: %s",
+                    model,
+                    resp.status_code,
+                    resp.text[:240],
                 )
-                resp = await client.post(url, json=body)
-                if resp.status_code != 200:
-                    logger.warning(
-                        "Gemini (%s) returned HTTP %s: %s",
-                        model,
-                        resp.status_code,
-                        resp.text[:240],
-                    )
-                    continue
-                data = resp.json()
-                text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                if text:
-                    return text
+                return None
+            data = resp.json()
+            text = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if not text:
+                logger.warning("Gemini (%s) returned empty content", model)
+            return text or None
     except Exception as exc:
-        logger.warning("Gemini request failed: %s", exc)
+        logger.warning("Gemini (%s) request failed: %s", model, exc)
         return None
-    return None
 
 
-async def generate_and_broadcast_commentary(
-    ball_payload: dict[str, Any],
-    force_llm: bool = False,
-    session_factory=None,
-) -> str:
-    """
-    Generate 1-line commentary strictly from ball JSON, persist to balls.commentary,
-    and broadcast `"type": "commentary"`.
-    Active-Listener Gate: only calls LLMs when WS clients are connected or force_llm=True.
-    Groq (openai/gpt-oss-20b) primary -> Gemini fallback -> varied deterministic broadcast template.
-    """
-    factory = session_factory or db_mod.async_session_factory
-    match_id = ball_payload["match_id"]
-    seq = ball_payload["seq"]
-
-    commentary: str | None = None
-    has_listeners = ws_hub.active_client_count(match_id) > 0
-    if has_listeners or force_llm:
-        slim_ball = {
-            "over": f"{ball_payload['over_number']}.{ball_payload['ball_in_over']}",
-            "batter": ball_payload["batter"],
-            "bowler": ball_payload["bowler"],
-            "runs_off_bat": ball_payload["runs_off_bat"],
-            "extras": ball_payload["extras"],
-            "extra_type": ball_payload.get("extra_type"),
-            "is_wicket": ball_payload.get("is_wicket"),
-            "wicket_type": ball_payload.get("wicket_type"),
-            "total_runs": ball_payload["total_runs"],
-            "total_wickets": ball_payload["total_wickets"],
-            "overs": ball_payload["overs"],
-        }
-        prompt = (
-            "Write ONE crisp, exciting cricket broadcast commentary sentence (max 22 words) "
-            "using ONLY the facts and numbers in this ball JSON. Do not invent anything.\n"
-            f"{json.dumps(slim_ball)}"
-        )
-        candidate = await _call_groq_text(
-            prompt,
-            timeout=2.5,
-            max_completion_tokens=300,
-            model=GROQ_COMMENTARY_MODEL,
-        )
-        if candidate is None:
-            candidate = await _call_gemini_text(prompt, timeout=2.0, max_tokens=120)
-        if candidate and verify_numbers_grounded(candidate, slim_ball):
-            commentary = candidate.replace("\n", " ").strip()
-
-    if not commentary:
-        commentary = build_deterministic_commentary(ball_payload)
-
+async def _persist_and_broadcast_commentary(
+    match_id: str,
+    seq: int,
+    commentary: str,
+    factory,
+) -> None:
     async with factory() as db:
         await db.execute(
             update(Ball)
@@ -440,7 +480,114 @@ async def generate_and_broadcast_commentary(
             "commentary": commentary,
         },
     )
-    return commentary
+
+
+async def generate_and_broadcast_commentary(
+    ball_payload: dict[str, Any],
+    force_llm: bool = False,
+    session_factory=None,
+    over_completed: bool = False,
+    innings_completed: bool = False,
+) -> str:
+    """
+    1. Immediately persist and broadcast the deterministic template commentary
+       so delivery never blocks and the UI shows text instantly.
+    2. Buffer deliveries per match and make ONE batched call to
+       `gemini-3.1-flash-lite` at the end of each over (or innings),
+       returning JSON `{ "<seq>": "<line>" }`.
+    3. Validate each returned line against its own ball JSON, persist, and
+       broadcast `"type": "commentary"` to replace the template in-place.
+    Active-Listener Gate: only calls the LLM if clients are connected or force_llm=True.
+    """
+    factory = session_factory or db_mod.async_session_factory
+    match_id = ball_payload["match_id"]
+    seq = int(ball_payload["seq"])
+
+    template = build_deterministic_commentary(ball_payload)
+    await _persist_and_broadcast_commentary(match_id, seq, template, factory)
+
+    slim_ball = {
+        "seq": seq,
+        "over": f"{ball_payload['over_number']}.{ball_payload['ball_in_over']}",
+        "batter": ball_payload["batter"],
+        "bowler": ball_payload["bowler"],
+        "runs_off_bat": ball_payload["runs_off_bat"],
+        "extras": ball_payload["extras"],
+        "extra_type": ball_payload.get("extra_type"),
+        "is_wicket": ball_payload.get("is_wicket"),
+        "wicket_type": ball_payload.get("wicket_type"),
+        "total_runs": ball_payload["total_runs"],
+        "total_wickets": ball_payload["total_wickets"],
+        "overs": ball_payload["overs"],
+    }
+    _over_commentary_buffers[match_id].append(slim_ball)
+
+    if not (over_completed or innings_completed):
+        return template
+
+    batch = _over_commentary_buffers.pop(match_id, [])
+    if not batch:
+        return template
+
+    has_listeners = ws_hub.active_client_count(match_id) > 0
+    settings = get_settings()
+    if (
+        not (has_listeners or force_llm)
+        or not settings.GEMINI_API_KEY
+        or is_model_on_cooldown(GEMINI_FLASH_LITE_MODEL)
+    ):
+        return template
+
+    prompt = (
+        "Write ONE crisp, exciting cricket broadcast commentary line (max 22 words) "
+        "for EACH delivery in the JSON array below. Use ONLY the facts and numbers "
+        "in each delivery's own JSON object. Do not invent numbers.\n"
+        'Return ONLY a valid JSON object mapping each delivery "seq" (as a string key) '
+        'to its commentary line string, e.g. {"101": "...", "102": "..."}.\n\n'
+        f"Deliveries:\n{json.dumps(batch)}"
+    )
+    max_tokens = max(1024, len(batch) * 140)
+    raw = await _call_gemini_text(
+        prompt,
+        timeout=6.0,
+        max_tokens=max_tokens,
+        model=GEMINI_FLASH_LITE_MODEL,
+    )
+    if not raw:
+        return template
+
+    parsed = _parse_json_object(raw)
+    if parsed is None:
+        logger.warning(
+            "Batched commentary for match=%s returned malformed JSON: %s",
+            match_id,
+            raw[:240],
+        )
+        return template
+
+    latest_line = template
+    for b in batch:
+        b_seq = int(b["seq"])
+        candidate = parsed.get(str(b_seq))
+        if candidate is None:
+            candidate = parsed.get(b_seq)
+        if not isinstance(candidate, str):
+            continue
+        cleaned = candidate.replace("\n", " ").strip()
+        if not cleaned:
+            continue
+        if not verify_numbers_grounded(cleaned, b):
+            logger.warning(
+                "Rejected ungrounded batched commentary for match=%s seq=%s",
+                match_id,
+                b_seq,
+            )
+            continue
+        await _persist_and_broadcast_commentary(match_id, b_seq, cleaned, factory)
+        if b_seq == seq:
+            latest_line = cleaned
+
+    return latest_line
 
 
 def _compute_stats_from_balls(
@@ -1055,18 +1202,20 @@ async def answer_match_question(
         f"Match Snapshot JSON:\n{json.dumps(stats)}"
     )
 
-    candidate = await _call_gemini_text(
-        prompt,
-        timeout=5.5,
-        max_tokens=360,
-        system_instruction=system_instruction,
+    # Ask routing: Groq openai/gpt-oss-120b primary -> Gemini 3.1 Flash-Lite fallback
+    candidate = await _call_groq_text(
+        f"{system_instruction}\n\n{prompt}",
+        timeout=4.5,
+        max_completion_tokens=600,
+        model=GROQ_ANALYST_MODEL,
     )
     if candidate is None:
-        candidate = await _call_groq_text(
-            f"{system_instruction}\n\n{prompt}",
-            timeout=3.0,
-            max_completion_tokens=600,
-            model=GROQ_ANALYST_MODEL,
+        candidate = await _call_gemini_text(
+            prompt,
+            timeout=4.5,
+            max_tokens=512,
+            system_instruction=system_instruction,
+            model=GEMINI_FLASH_LITE_MODEL,
         )
 
     if candidate and verify_numbers_grounded(candidate, stats):
@@ -1137,12 +1286,17 @@ async def generate_and_broadcast_innings_summary(
         )
         candidate = await _call_groq_text(
             prompt,
-            timeout=3.0,
+            timeout=3.5,
             max_completion_tokens=600,
-            model=GROQ_COMMENTARY_MODEL,
+            model=GROQ_ANALYST_MODEL,
         )
         if candidate is None:
-            candidate = await _call_gemini_text(prompt, timeout=4.0, max_tokens=240)
+            candidate = await _call_gemini_text(
+                prompt,
+                timeout=4.0,
+                max_tokens=512,
+                model=GEMINI_FLASH_LITE_MODEL,
+            )
         if candidate and verify_numbers_grounded(candidate, stats):
             lines = [
                 ln.lstrip("-•*0123456789. ").strip()

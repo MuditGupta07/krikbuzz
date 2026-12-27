@@ -35,9 +35,9 @@ The UI ships with 3 WCAG-compliant CSS-variable themes (**Stadium Afterdark**, *
 | **M2** | Live Feed & Data Model | ✅ Complete | Locked `publish_ball()`, monotonic `seq`, deterministic crease tracking, Innings-2 target chase, **Live Crease Bar & Full Scorecard Modal** |
 | **M3** | Realtime WebSocket & Replay | ✅ Complete | 50-client fan-out `<1s`, capped fresh-load replay (last 100 balls on `since=0`), per-client bounded queue (`maxsize=50`), buffer-during-replay handshake |
 | **M4** | Over Predictions & Leaderboard | ✅ Complete | `0-5`, `6-10`, `11+`, `nextOver` locking, DB unique constraint, 10/3/0 auto-scoring, podium leaderboard |
-| **M5** | Moderated Fan Chat | ✅ Complete | Sliding window (`5 msgs / 10s` → `429`), English + Hinglish filter + LLM check (`422`), quick reactions |
-| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Active Groq (`openai/gpt-oss-20b` / `120b`) + Gemini (`2.5-flash` / `2.0-flash`); rich-snapshot **Grounded Match Analyst** (`en`/`hinglish`/`hi`) + smart numeric guardrail |
-| **M7** | Product Quality & Engineering | ✅ Complete | 3 themes, EN/Hinglish/हिंदी, Play/Pause audio, Share Score card, Web Audio SFX, ARIA/keyboard nav, GitHub Actions CI, unit + contract tests |
+| **M5** | Moderated Fan Chat | ✅ Complete | Sliding window (`5 msgs / 10s` → `429`), local EN/Hinglish/Devanagari filter → Groq `openai/gpt-oss-20b` (`reasoning_effort: "low"`) → `422`, quick reactions |
+| **M6** | Grounded AI (Commentary & Ask) | ✅ Complete | Batched end-of-over `gemini-3.1-flash-lite` (`thinkingLevel: "minimal"`) commentary over immediate templates; Ask/Summary via Groq `openai/gpt-oss-120b` (`reasoning_effort: "low"`) → `gemini-3.1-flash-lite` fallback; per-model 429 cooldown |
+| **M7** | Product Quality & Engineering | ✅ Complete | 3 themes, EN/Hinglish/हिंदी, Play/Pause audio, Share Score card, Web Audio SFX, ARIA/keyboard nav, GitHub Actions CI, **28 passed** tests |
 | **G2** | AI Innings Summary | ✅ Complete | Async 3-highlight banner broadcast via WS (`"type": "innings_summary"`) on innings end |
 | **B1** | Voice "Ask the Match" (Bonus) | ✅ Complete | Web Speech API (`SpeechRecognition`) mic input + optional `speechSynthesis` read-aloud toggle |
 | **B2** | PWA Offline Scorecard (Bonus) | ✅ Complete | `vite-plugin-pwa` manifest + Workbox caching + `localStorage` scorecard cache with `?since=<seq>` catch-up |
@@ -95,9 +95,11 @@ npm run build   # Builds frontend/dist for single-origin serving
 npm run dev     # Optional hot-reload dev server (proxies /api and /ws to :8000)
 ```
 
+- **Keep-Alive:** 10-minute external cron ping to `GET /api/health` is configured to keep the Render instance warm.
+
 ### 4. Automated Verification
 ```powershell
-# Unit + REST/WS contract + local 50-client fan-out tests
+# Unit + REST/WS contract + local 50-client fan-out tests (28 passed)
 cd backend
 python -m pytest -v
 
