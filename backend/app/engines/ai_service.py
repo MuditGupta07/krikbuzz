@@ -397,13 +397,15 @@ async def _call_groq_text(
                 logger.warning("Groq (%s) returned empty content", model)
             return text or None
     except Exception as exc:
-        logger.warning("Groq (%s) request failed: %s", model, exc)
+        logger.warning(
+            "Groq (%s) request failed: %s: %r", model, type(exc).__name__, exc
+        )
         return None
 
 
 async def _call_gemini_text(
     prompt: str,
-    timeout: float,
+    timeout: float | httpx.Timeout,
     max_tokens: int = 1024,
     system_instruction: str | None = None,
     model: str = GEMINI_FLASH_LITE_MODEL,
@@ -452,7 +454,9 @@ async def _call_gemini_text(
                 logger.warning("Gemini (%s) returned empty content", model)
             return text or None
     except Exception as exc:
-        logger.warning("Gemini (%s) request failed: %s", model, exc)
+        logger.warning(
+            "Gemini (%s) request failed: %s: %r", model, type(exc).__name__, exc
+        )
         return None
 
 
@@ -549,7 +553,7 @@ async def generate_and_broadcast_commentary(
     max_tokens = max(1024, len(batch) * 140)
     raw = await _call_gemini_text(
         prompt,
-        timeout=6.0,
+        timeout=httpx.Timeout(20.0, connect=5.0),
         max_tokens=max_tokens,
         model=GEMINI_FLASH_LITE_MODEL,
     )

@@ -254,7 +254,11 @@ async def _llm_moderation_check(text: str) -> bool:
             )
             return False
     except Exception as exc:
-        logger.warning("LLM moderation check failed (failing open): %s", exc)
+        logger.warning(
+            "LLM moderation check failed (failing open): %s: %r",
+            type(exc).__name__,
+            exc,
+        )
         return False
 
 
