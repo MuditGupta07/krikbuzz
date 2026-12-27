@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     FAN_EMAIL: str = "fan@krikbuzz.live"
     FAN_PASSWORD: str = "Fan@1234"
 
-    DEMO_BALL_INTERVAL_SECONDS: float = 3.0
+    DEMO_BALL_INTERVAL_SECONDS: float = 2.5
 
 
 @lru_cache

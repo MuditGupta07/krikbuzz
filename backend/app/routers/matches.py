@@ -74,7 +74,7 @@ async def get_match_scorecard(
 async def get_balls(
     match_id: str,
     since: int = Query(default=0, ge=0),
-    limit: int = Query(default=150, ge=1, le=500),
+    limit: int | None = Query(default=None, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
 ) -> BallsResponse:
     match_res = await db.execute(select(Match.id).where(Match.id == match_id))
@@ -89,7 +89,7 @@ async def get_balls(
             select(Ball)
             .where(Ball.match_id == match_id)
             .order_by(Ball.seq.desc())
-            .limit(limit)
+            .limit(limit or 150)
         )
         balls = list(reversed(res.scalars().all()))
     else:

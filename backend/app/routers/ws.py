@@ -14,14 +14,20 @@ WS_DEFAULT_REPLAY_WINDOW = 100
 
 
 async def _fetch_missed_balls_from_db(match_id: str, since: int) -> list[dict]:
+    missed: list[dict] = []
     async with db_mod.async_session_factory() as db:
-        res = await db.execute(
-            select(Ball)
-            .where(Ball.match_id == match_id, Ball.seq > since)
-            .order_by(Ball.seq.asc())
-            .limit(200)
-        )
-        return [ball_to_dict(b) for b in res.scalars().all()]
+        while True:
+            res = await db.execute(
+                select(Ball)
+                .where(Ball.match_id == match_id, Ball.seq > since)
+                .order_by(Ball.seq.asc())
+                .limit(500)
+            )
+            page = [ball_to_dict(b) for b in res.scalars().all()]
+            missed.extend(page)
+            if len(page) < 500:
+                return missed
+            since = page[-1]["seq"]
 
 
 async def _resolve_effective_since(match_id: str, since: int | None) -> int:

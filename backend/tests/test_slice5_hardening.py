@@ -212,7 +212,7 @@ async def slice5_server():
         ws_mod.ws_hub._ring_buffers.clear()
         ws_mod.ws_hub._clients.clear()
         sim_mod._match_locks.clear()
-        sim_mod._last_match_results.clear()
+        sim_mod._innings_cache.clear()
 
         async def _noop_sim(stop_event=None):
             if stop_event is not None:

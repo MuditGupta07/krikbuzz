@@ -29,7 +29,24 @@ logger = logging.getLogger("krikbuzz.simulator")
 
 _match_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 _background_tasks: set[asyncio.Task] = set()
-_last_match_results: dict[str, str] = {}
+# Current-innings rows kept in memory: (match_id, cycle, innings) -> (last_seq, balls)
+_innings_cache: dict[tuple[str, int, int], tuple[int, list]] = {}
+
+
+async def _load_innings(db: AsyncSession, match: Match, cycle: int, innings: int) -> list:
+    key = (match.id, cycle, innings)
+    hit = _innings_cache.get(key)
+    if hit and hit[0] == match.last_seq:
+        return hit[1]
+    res = await db.execute(
+        select(Ball)
+        .where(Ball.match_id == match.id, Ball.match_cycle == cycle, Ball.innings == innings)
+        .order_by(Ball.seq.asc())
+    )
+    balls = list(res.scalars().all())
+    _innings_cache.clear()  # only one live innings matters (single demo match)
+    _innings_cache[key] = (match.last_seq, balls)
+    return balls
 
 
 def _track_task(coro) -> asyncio.Task:
@@ -179,21 +196,14 @@ async def _get_innings_one_total(
 
 
 async def build_full_scorecard(
-    db: AsyncSession, match: Match, innings_override: int | None = None
+    db: AsyncSession,
+    match: Match,
+    innings_override: int | None = None,
+    cycle_override: int | None = None,
 ) -> dict:
     innings = innings_override if innings_override is not None else match.current_innings
-    cycle = match.current_cycle
-
-    res = await db.execute(
-        select(Ball)
-        .where(
-            Ball.match_id == match.id,
-            Ball.match_cycle == cycle,
-            Ball.innings == innings,
-        )
-        .order_by(Ball.seq.asc())
-    )
-    balls = list(res.scalars().all())
+    cycle = cycle_override if cycle_override is not None else match.current_cycle
+    balls = await _load_innings(db, match, cycle, innings)
     lineup = get_lineup_for_innings(innings)
     crease = compute_crease_state(balls, lineup)
 
@@ -335,7 +345,7 @@ async def build_full_scorecard(
     target: int | None = None
     runs_needed: int | None = None
     required_run_rate: float | None = None
-    match_result: str | None = _last_match_results.get(match.id)
+    match_result: str | None = None
 
     if innings == 2:
         inn1_total = await _get_innings_one_total(db, match.id, cycle)
@@ -344,8 +354,11 @@ async def build_full_scorecard(
             runs_needed = max(0, target - runs)
             if balls_remaining > 0 and runs_needed > 0:
                 required_run_rate = round((runs_needed * 6) / balls_remaining, 2)
-            elif runs_needed == 0:
+            if runs_needed == 0:
                 match_result = f"{match.team_b} won by {10 - wickets} wickets"
+            elif balls_remaining == 0 or wickets >= 10:
+                margin = inn1_total - runs
+                match_result = f"{match.team_a} won by {margin} runs" if margin else "Match tied"
 
     yet_to_bat = [
         name for name in lineup if name not in bat_map
@@ -427,16 +440,9 @@ async def publish_ball(
             if match is None:
                 raise ValueError(f"Match '{match_id}' not found")
 
-            innings_balls_res = await db.execute(
-                select(Ball)
-                .where(
-                    Ball.match_id == match_id,
-                    Ball.match_cycle == match.current_cycle,
-                    Ball.innings == match.current_innings,
-                )
-                .order_by(Ball.seq.asc())
+            innings_balls = await _load_innings(
+                db, match, match.current_cycle, match.current_innings
             )
-            innings_balls = list(innings_balls_res.scalars().all())
             last_ball = innings_balls[-1] if innings_balls else None
 
             target_inn1: int | None = None
@@ -508,10 +514,6 @@ async def publish_ball(
                         match_result = f"{match.team_a} won by {runs_margin} runs"
                     else:
                         match_result = "Match tied"
-                    _last_match_results[match_id] = match_result
-            elif state.innings == 1 and len(innings_balls) == 0:
-                # Fresh cycle started; clear stale prior result only after first ball? Keep latest result visible!
-                pass
 
             match.last_seq = next_seq
             match.current_cycle = result.next_state.match_cycle
@@ -533,6 +535,11 @@ async def publish_ball(
             await _prune_old_demo_cycles(db, match_id, match.current_cycle)
             await db.commit()
             await db.refresh(ball)
+            _innings_cache.clear()
+            _innings_cache[(match_id, state.match_cycle, state.innings)] = (
+                next_seq,
+                innings_balls + [ball],
+            )
 
             payload = ball_to_dict(ball)
             if match_result:
@@ -542,7 +549,8 @@ async def publish_ball(
             full_sc = await build_full_scorecard(
                 db,
                 match,
-                innings_override=state.innings if result.innings_completed else None,
+                innings_override=state.innings,
+                cycle_override=state.match_cycle,
             )
             if match_result:
                 full_sc["match_result"] = match_result

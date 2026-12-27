@@ -832,6 +832,32 @@ async def compute_match_stats(db: AsyncSession, match_id: str) -> dict[str, Any]
                 prev_balls, match.current_cycle, 1
             )
 
+    if match.current_innings == 2:
+        first_res = await db.execute(
+            select(Ball)
+            .where(
+                Ball.match_id == match_id,
+                Ball.match_cycle == match.current_cycle,
+                Ball.innings == 1,
+            )
+            .order_by(Ball.seq.asc())
+        )
+        first = _compute_stats_from_balls(
+            list(first_res.scalars().all()), match.current_cycle, 1
+        )
+        innings_stats["first_innings"] = {
+            k: first[k] for k in ("score", "runs", "overs", "batters", "bowlers")
+        }
+        if balls:
+            target = first["runs"] + 1
+            left = max(0, 120 - innings_stats["legal_balls"])
+            needed = max(0, target - innings_stats["runs"])
+            innings_stats["chase"] = {
+                "target": target,
+                "runs_needed": needed,
+                "balls_remaining": left,
+                "required_run_rate": round(needed * 6 / left, 2) if left else 0.0,
+            }
     innings_stats["match_id"] = match.id
     innings_stats["title"] = match.title
     innings_stats["team_a"] = match.team_a
@@ -846,9 +872,22 @@ def _is_clearly_out_of_scope(question: str) -> bool:
     return bool(_UNSUPPORTED_RE.search(q))
 
 
+_FIRST_NAMES = {
+    "rohit": "sharma", "yashasvi": "jaiswal", "virat": "kohli", "suryakumar": "yadav",
+    "rishabh": "pant", "hardik": "pandya", "ravindra": "jadeja", "axar": "patel",
+    "jasprit": "bumrah", "arshdeep": "singh", "siraj": "siraj", "kuldeep": "k. yadav",
+    "travis": "head", "mitchell marsh": "marsh", "steve": "smith", "glenn": "maxwell",
+    "marcus": "stoinis", "pat": "cummins", "mitchell starc": "starc", "adam": "zampa",
+    "josh": "hazlewood",
+}
+
+
 def _match_player_in_roster(
     question_lower: str, names: list[str]
 ) -> str | None:
+    for first, last in _FIRST_NAMES.items():
+        if re.search(r"\b" + first + r"\b", question_lower):
+            question_lower += " " + last
     for name in names:
         n_low = name.lower()
         if re.search(r"\b" + re.escape(n_low) + r"\b", question_lower):
@@ -952,6 +991,16 @@ def build_deterministic_analyst_answer(
             return "Abhi is innings mein koi ball nahi hui hai. Score 0/0 (0.0 overs) hai."
         return "No deliveries have been bowled yet in the current innings. Score is 0/0 (0.0 overs)."
 
+    # Chase questions
+    if any(k in q for k in ("target", "needed", "need to win", "required")):
+        c = stats.get("chase")
+        if not c:
+            return _format_refusal(language)
+        return (
+            f"Target is {c['target']}: {c['runs_needed']} runs needed off "
+            f"{c['balls_remaining']} balls (required run rate {c['required_run_rate']})."
+        )
+
     # Compare top 2 batters / strike rate comparison
     if "compare" in q or ("strike rate" in q and ("top" in q or "2" in q or "two" in q)):
         batters = stats.get("batters") or {}
@@ -986,6 +1035,24 @@ def build_deterministic_analyst_answer(
     matched_bowler = _match_player_in_roster(q, list(bowlers.keys()))
     if matched_bowler and matched_bowler in bowlers:
         return _answer_single_bowler(matched_bowler, bowlers[matched_bowler], q, language)
+
+    first = stats.get("first_innings") or {}
+    for key, render in (("batters", _answer_single_batter), ("bowlers", _answer_single_bowler)):
+        table = first.get(key) or {}
+        name = _match_player_in_roster(q, list(table.keys()))
+        if name:
+            return render(name, table[name], q, language)
+
+    # A named subject that is not a team and matched no player: refuse
+    subject = re.search(
+        r"(?:has|did|have)\s+([a-z. ]+?)\s+(?:scored|score|hit|taken|take|made)\b", q
+    )
+    if subject and not re.search(
+        r"\b(?:india|ind|australia|aus|team|they|we|batting|side)\b", subject.group(1)
+    ):
+        return _format_unknown_player(language)
+    if first and re.search(r"\b(?:india|ind)\b", q):
+        return f"IND scored {first['score']} in {first['overs']} overs."
 
     # Average / scoring rate per over or per wicket
     if "average" in q:
